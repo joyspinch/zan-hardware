@@ -1,0 +1,7 @@
+{
+  "hardware_headless": {
+    "arc": true,
+    "out": "tests/conformance/hardware_headless.out",
+    "src": "tests/conformance/hardware_headless.zan"
+  }
+}
