@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Text;
 using Zan.Desktop.Management;
 
 namespace Zan.Hardware;
@@ -172,10 +173,24 @@ public class DeviceInfo {
     #endif
 
     #if LINUX && !ANDROID && !OHOS
+    private const long MaxSysfsBytes = 65536L;
+
+    private static string StripNulBytes(string s) {
+        if (s == null || s.Length == 0) { return ""; }
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < s.Length; i = i + 1) {
+            int b = s[i] & 255;
+            if (b != 0) { sb.Append(s.Substring(i, 1)); }
+        }
+        return sb.ToString();
+    }
+
     static string ReadTrimmed(string path) {
         try {
             if (!File.Exists(path)) { return ""; }
-            return File.ReadAllText(path).Replace("\0", "").Trim();
+            long sz = File.GetSize64(path);
+            if (sz > DeviceInfo.MaxSysfsBytes) { return ""; }
+            return DeviceInfo.StripNulBytes(File.ReadAllText(path)).Trim();
         } catch (Exception _ex) {
             return "";
         }
@@ -184,6 +199,7 @@ public class DeviceInfo {
     static string ReadOsRelease(string key) {
         try {
             if (!File.Exists("/etc/os-release")) { return ""; }
+            if (File.GetSize64("/etc/os-release") > DeviceInfo.MaxSysfsBytes) { return ""; }
             string txt = File.ReadAllText("/etc/os-release");
             int i = 0;
             while (i < txt.Length) {
