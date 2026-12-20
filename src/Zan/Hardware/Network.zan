@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 
 namespace Zan.Hardware;
 
@@ -285,6 +286,9 @@ public class Network {
 
     static NetworkType MacClassifyIface(string iface) {
         if (iface.StartsWith("pdp_ip")) { return NetworkType.Cellular; }
+        // 优先走官方 SystemConfiguration.framework SCNetworkInterfaceCopyAll 进程内精确识别（适配 Apple Silicon Wi-Fi IOSkywalkLegacyEthernetInterface）
+        NetworkType scType = Network.MacClassifyViaSystemConfiguration(iface);
+        if (scType != NetworkType.Unknown) { return scType; }
         List<string> ioArgs = new List<string>();
         ioArgs.Add("-r");
         ioArgs.Add("-c");
@@ -309,6 +313,55 @@ public class Network {
             }
         }
         return NetworkType.Ethernet;
+    }
+
+    static NetworkType MacClassifyViaSystemConfiguration(string iface) {
+        nint sc = Interop.Load("/System/Library/Frameworks/SystemConfiguration.framework/SystemConfiguration");
+        nint cf = Interop.Load("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation");
+        if (sc == (nint)0 || cf == (nint)0) { return NetworkType.Unknown; }
+        nint fnCopyAll = Interop.Symbol(sc, "SCNetworkInterfaceCopyAll");
+        nint fnGetBsd = Interop.Symbol(sc, "SCNetworkInterfaceGetBSDName");
+        nint fnGetType = Interop.Symbol(sc, "SCNetworkInterfaceGetInterfaceType");
+        nint fnCount = Interop.Symbol(cf, "CFArrayGetCount");
+        nint fnAt = Interop.Symbol(cf, "CFArrayGetValueAtIndex");
+        nint fnGetCStr = Interop.Symbol(cf, "CFStringGetCString");
+        nint fnRelease = Interop.Symbol(cf, "CFRelease");
+        if (fnCopyAll == (nint)0 || fnGetBsd == (nint)0 || fnGetType == (nint)0 || fnCount == (nint)0 || fnAt == (nint)0 || fnGetCStr == (nint)0) {
+            return NetworkType.Unknown;
+        }
+        nint arr = NativeMemory.InvokeWithCC<nint>("c", fnCopyAll);
+        if (arr == (nint)0) { return NetworkType.Unknown; }
+        NetworkType found = NetworkType.Unknown;
+        long count = NativeMemory.InvokeWithCC<long>("c", fnCount, arr);
+        nint buf = NativeMemory.Alloc(128);
+        if (buf != (nint)0) {
+            for (long i = 0L; i < count; i = i + 1L) {
+                nint item = NativeMemory.InvokeWithCC<nint>("c", fnAt, arr, i);
+                if (item == (nint)0) { continue; }
+                nint bsdRef = NativeMemory.InvokeWithCC<nint>("c", fnGetBsd, item);
+                if (bsdRef == (nint)0) { continue; }
+                NativeMemory.Fill(buf, 0, 128);
+                if (NativeMemory.InvokeWithCC<int>("c", fnGetCStr, bsdRef, buf, 128L, 0x08000100) == 0) { continue; }
+                string? bsd = Marshal.PtrToStringUtf8(buf);
+                if (bsd == null || bsd != iface) { continue; }
+                nint typeRef = NativeMemory.InvokeWithCC<nint>("c", fnGetType, item);
+                if (typeRef != (nint)0) {
+                    NativeMemory.Fill(buf, 0, 128);
+                    if (NativeMemory.InvokeWithCC<int>("c", fnGetCStr, typeRef, buf, 128L, 0x08000100) != 0) {
+                        string? tStr = Marshal.PtrToStringUtf8(buf);
+                        if (tStr != null) {
+                            if (tStr == "IEEE80211") { found = NetworkType.Wifi; }
+                            else if (tStr == "Ethernet") { found = NetworkType.Ethernet; }
+                            else if (tStr == "WWAN") { found = NetworkType.Cellular; }
+                        }
+                    }
+                }
+                break;
+            }
+            NativeMemory.Free(buf);
+        }
+        if (fnRelease != (nint)0) { NativeMemory.InvokeWithCC<int>("c", fnRelease, arr); }
+        return found;
     }
     #endif
 }
