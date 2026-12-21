@@ -3,7 +3,7 @@ namespace_root = "Zan.Hardware"
 version = "1.0.0"
 description = "Hardware sensors and system perception services for Zan: Gyroscope, Accelerometer, Compass (Zan.Hardware), system notification services (Notification), and power management"
 author = "Zan Team"
-license = "MIT"
+license = "LicenseRef-Zan-MIT-Custom"
 capabilities = ["File", "Native", "Process", "Registry"]
 
 [dependencies]
