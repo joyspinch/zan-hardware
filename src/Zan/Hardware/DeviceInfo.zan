@@ -177,11 +177,16 @@ public class DeviceInfo {
 
     private static string StripNulBytes(string s) {
         if (s == null || s.Length == 0) { return ""; }
+        if (s.IndexOf("\0") < 0) { return s; }
         StringBuilder sb = new StringBuilder();
+        int seg = 0;
         for (int i = 0; i < s.Length; i = i + 1) {
-            int b = s[i] & 255;
-            if (b != 0) { sb.Append(s.Substring(i, 1)); }
+            if ((s[i] & 255) == 0) {
+                if (i > seg) { sb.Append(s.Substring(seg, i - seg)); }
+                seg = i + 1;
+            }
         }
+        if (s.Length > seg) { sb.Append(s.Substring(seg, s.Length - seg)); }
         return sb.ToString();
     }
 
