@@ -332,36 +332,40 @@ public class Network {
         nint arr = NativeMemory.InvokeWithCC<nint>("c", fnCopyAll);
         if (arr == (nint)0) { return NetworkType.Unknown; }
         NetworkType found = NetworkType.Unknown;
-        long count = NativeMemory.InvokeWithCC<long>("c", fnCount, arr);
-        nint buf = NativeMemory.Alloc(128);
-        if (buf != (nint)0) {
-            for (long i = 0L; i < count; i = i + 1L) {
-                nint item = NativeMemory.InvokeWithCC<nint>("c", fnAt, arr, i);
-                if (item == (nint)0) { continue; }
-                nint bsdRef = NativeMemory.InvokeWithCC<nint>("c", fnGetBsd, item);
-                if (bsdRef == (nint)0) { continue; }
-                NativeMemory.Fill(buf, 0, 128);
-                if (NativeMemory.InvokeWithCC<int>("c", fnGetCStr, bsdRef, buf, 128L, 0x08000100) == 0) { continue; }
-                string? bsd = Marshal.PtrToStringUtf8(buf);
-                if (bsd == null || bsd != iface) { continue; }
-                nint typeRef = NativeMemory.InvokeWithCC<nint>("c", fnGetType, item);
-                if (typeRef != (nint)0) {
+        nint buf = (nint)0;
+        try {
+            long count = NativeMemory.InvokeWithCC<long>("c", fnCount, arr);
+            buf = NativeMemory.Alloc(128);
+            if (buf != (nint)0) {
+                for (long i = 0L; i < count; i = i + 1L) {
+                    nint item = NativeMemory.InvokeWithCC<nint>("c", fnAt, arr, i);
+                    if (item == (nint)0) { continue; }
+                    nint bsdRef = NativeMemory.InvokeWithCC<nint>("c", fnGetBsd, item);
+                    if (bsdRef == (nint)0) { continue; }
                     NativeMemory.Fill(buf, 0, 128);
-                    if (NativeMemory.InvokeWithCC<int>("c", fnGetCStr, typeRef, buf, 128L, 0x08000100) != 0) {
-                        string? tStr = Marshal.PtrToStringUtf8(buf);
-                        if (tStr != null) {
-                            if (tStr == "IEEE80211") { found = NetworkType.Wifi; }
-                            else if (tStr == "Ethernet") { found = NetworkType.Ethernet; }
-                            else if (tStr == "WWAN") { found = NetworkType.Cellular; }
+                    if (NativeMemory.InvokeWithCC<int>("c", fnGetCStr, bsdRef, buf, 128L, 0x08000100) == 0) { continue; }
+                    string? bsd = Marshal.PtrToStringUtf8(buf);
+                    if (bsd == null || bsd != iface) { continue; }
+                    nint typeRef = NativeMemory.InvokeWithCC<nint>("c", fnGetType, item);
+                    if (typeRef != (nint)0) {
+                        NativeMemory.Fill(buf, 0, 128);
+                        if (NativeMemory.InvokeWithCC<int>("c", fnGetCStr, typeRef, buf, 128L, 0x08000100) != 0) {
+                            string? tStr = Marshal.PtrToStringUtf8(buf);
+                            if (tStr != null) {
+                                if (tStr == "IEEE80211") { found = NetworkType.Wifi; }
+                                else if (tStr == "Ethernet") { found = NetworkType.Ethernet; }
+                                else if (tStr == "WWAN") { found = NetworkType.Cellular; }
+                            }
                         }
                     }
+                    break;
                 }
-                break;
             }
-            NativeMemory.Free(buf);
+            return found;
+        } finally {
+            if (buf != (nint)0) { NativeMemory.Free(buf); }
+            if (fnRelease != (nint)0) { NativeMemory.InvokeWithCC<int>("c", fnRelease, arr); }
         }
-        if (fnRelease != (nint)0) { NativeMemory.InvokeWithCC<int>("c", fnRelease, arr); }
-        return found;
     }
     #endif
 }
