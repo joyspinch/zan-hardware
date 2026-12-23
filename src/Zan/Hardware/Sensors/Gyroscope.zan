@@ -1,5 +1,6 @@
 using System;
 using System.Numerics;
+using Zan.Hardware.Sensors;
 
 namespace Zan.Hardware;
 

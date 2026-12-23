@@ -1,7 +1,8 @@
 using System;
 using System.Numerics;
+using Zan.Hardware;
 
-namespace Zan.Hardware;
+namespace Zan.Hardware.Sensors;
 
 // 内部三轴传感器通道：统一封装 mock 注入、宿主查询与零堆分配读缓冲，
 // 供 Accelerometer / Gyroscope / Compass 复用，消除重复模板与每帧 float[3] 分配。
