@@ -1,4 +1,3 @@
-using System;
 using Zan.Hardware.Sensors;
 
 namespace Zan.Hardware;
