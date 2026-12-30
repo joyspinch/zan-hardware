@@ -33,7 +33,7 @@ public class Geolocation {
                 );
             }
         }
-        IHardwareHost host = HardwareHost.Current();
+        IHardwareHost? host = HardwareHost.Current();
         if (host != null) {
             double[] coords = new double[] { 0.0, 0.0, 0.0 };
             float[] metrics = new float[] { 0.0f, 0.0f };
@@ -73,7 +73,7 @@ public class Geolocation {
         lock (Geolocation.mockLock) {
             if (Geolocation.hasMock) { return true; }
         }
-        IHardwareHost host = HardwareHost.Current();
+        IHardwareHost? host = HardwareHost.Current();
         if (host != null) {
             double[] coords = new double[] { 0.0, 0.0, 0.0 };
             float[] metrics = new float[] { 0.0f, 0.0f };

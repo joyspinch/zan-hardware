@@ -8,7 +8,7 @@ public class Share {
     // 调起原生分享面板分享文本或链接
     public static bool Text(string text, string title) {
         if (text == null) { return false; }
-        IHardwareHost host = HardwareHost.Current();
+        IHardwareHost? host = HardwareHost.Current();
         if (host != null) {
             return host.ShareText(text, title != null ? title : "") == 0;
         }

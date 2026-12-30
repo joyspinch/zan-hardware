@@ -7,20 +7,20 @@ namespace Zan.Hardware;
 public class DeepLink {
     static string sync = "Zan.Hardware.DeepLink.sync";
     static bool hasMockUrl;
-    static string pendingUrl;
+    static string? pendingUrl;
 
     // 读取并消费当前挂起的外部唤醒 URL（消费性读取，取出后内部队列将自动清空）。
     // 若当前无唤醒请求则返回空字符串 ""。
-    public static string TakePendingUrl() {
+    public static string? TakePendingUrl() {
         lock (DeepLink.sync) {
             if (DeepLink.hasMockUrl) {
-                string url = DeepLink.pendingUrl != null ? DeepLink.pendingUrl : "";
+                string? url = DeepLink.pendingUrl != null ? DeepLink.pendingUrl : "";
                 DeepLink.pendingUrl = null;
                 DeepLink.hasMockUrl = false;
                 return url;
             }
         }
-        IHardwareHost host = HardwareHost.Current();
+        IHardwareHost? host = HardwareHost.Current();
         if (host != null) {
             string u = host.TakeOpenUrl();
             return u != null ? u : "";
@@ -32,10 +32,10 @@ public class DeepLink {
     public static bool HasPendingUrl() {
         lock (DeepLink.sync) {
             if (DeepLink.hasMockUrl) {
-                return DeepLink.pendingUrl != null && DeepLink.pendingUrl.Length > 0;
+                return DeepLink.pendingUrl != null && DeepLink.pendingUrl!.Length > 0;
             }
         }
-        IHardwareHost host = HardwareHost.Current();
+        IHardwareHost? host = HardwareHost.Current();
         if (host != null) {
             string url = host.TakeOpenUrl();
             if (url != null && url.Length > 0) {
@@ -49,7 +49,7 @@ public class DeepLink {
     // 仿真/注入外部唤醒 URL（用于单元测试、模拟冷启动或热唤醒跳转）
     public static void Inject(string url) {
         string val = url != null ? url : "";
-        IHardwareHost host = HardwareHost.Current();
+        IHardwareHost? host = HardwareHost.Current();
         if (host != null) {
             lock (DeepLink.sync) {
                 DeepLink.pendingUrl = null;

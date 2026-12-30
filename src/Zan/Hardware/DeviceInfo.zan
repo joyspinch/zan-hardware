@@ -12,48 +12,48 @@ namespace Zan.Hardware;
 public class DeviceInfo {
     static object mockLock = new object();
     static bool hasMock;
-    static string mockModel;
-    static string mockManufacturer;
-    static string mockPlatform;
-    static string mockOSVersion;
+    static string? mockModel;
+    static string? mockManufacturer;
+    static string? mockPlatform;
+    static string? mockOSVersion;
     static bool mockIsFoldable;
 
     // 设备型号（例如 "HUAWEI Mate XT", "Pixel 8 Pro", "ThinkPad X1", "PC Desktop"）
-    public static string Model() {
+    public static string? Model() {
         lock (DeviceInfo.mockLock) {
             if (DeviceInfo.hasMock) { return DeviceInfo.mockModel != null ? DeviceInfo.mockModel : ""; }
         }
-        IHardwareHost host = HardwareHost.Current();
+        IHardwareHost? host = HardwareHost.Current();
         if (host != null) { string v = host.DeviceInfoGet(1); return v != null ? v : ""; }
         return DeviceInfo.NativeModel();
     }
 
     // 硬件制造商/品牌（例如 "HUAWEI", "Google", "Apple", "LENOVO", "PC Architecture"）
-    public static string Manufacturer() {
+    public static string? Manufacturer() {
         lock (DeviceInfo.mockLock) {
             if (DeviceInfo.hasMock) { return DeviceInfo.mockManufacturer != null ? DeviceInfo.mockManufacturer : ""; }
         }
-        IHardwareHost host = HardwareHost.Current();
+        IHardwareHost? host = HardwareHost.Current();
         if (host != null) { string v = host.DeviceInfoGet(2); return v != null ? v : ""; }
         return DeviceInfo.NativeManufacturer();
     }
 
     // 运行操作系统平台名称（例如 "HarmonyOS", "Android", "iOS", "Windows", "Linux", "macOS"）
-    public static string PlatformName() {
+    public static string? PlatformName() {
         lock (DeviceInfo.mockLock) {
             if (DeviceInfo.hasMock) { return DeviceInfo.mockPlatform != null ? DeviceInfo.mockPlatform : ""; }
         }
-        IHardwareHost host = HardwareHost.Current();
+        IHardwareHost? host = HardwareHost.Current();
         if (host != null) { string v = host.DeviceInfoGet(3); return v != null ? v : ""; }
         return DeviceInfo.NativePlatformName();
     }
 
     // 操作系统内核或发行版版本号（例如 "Next.0.0.36", "14.0", "17.4", "10.0.19044"）
-    public static string OSVersion() {
+    public static string? OSVersion() {
         lock (DeviceInfo.mockLock) {
             if (DeviceInfo.hasMock) { return DeviceInfo.mockOSVersion != null ? DeviceInfo.mockOSVersion : ""; }
         }
-        IHardwareHost host = HardwareHost.Current();
+        IHardwareHost? host = HardwareHost.Current();
         if (host != null) { string v = host.DeviceInfoGet(4); return v != null ? v : ""; }
         return DeviceInfo.NativeOSVersion();
     }
@@ -63,7 +63,7 @@ public class DeviceInfo {
         lock (DeviceInfo.mockLock) {
             if (DeviceInfo.hasMock) { return DeviceInfo.mockIsFoldable; }
         }
-        IHardwareHost host = HardwareHost.Current();
+        IHardwareHost? host = HardwareHost.Current();
         if (host != null) { return host.DeviceIsFoldable(); }
         return false;
     }

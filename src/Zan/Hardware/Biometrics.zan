@@ -17,7 +17,7 @@ public class Biometrics {
         lock (Biometrics.mockLock) {
             if (Biometrics.hasMock) { return Biometrics.mockCanAuth; }
         }
-        IHardwareHost host = HardwareHost.Current();
+        IHardwareHost? host = HardwareHost.Current();
         if (host != null) { return host.BiometricsCanAuthenticate(); }
         return false;
     }
@@ -32,7 +32,7 @@ public class Biometrics {
                 return BiometricType.None;
             }
         }
-        IHardwareHost host = HardwareHost.Current();
+        IHardwareHost? host = HardwareHost.Current();
         if (host != null) {
             int t = host.BiometricsType();
             if (t >= 0 && t <= 3) {
@@ -50,7 +50,7 @@ public class Biometrics {
                 return Biometrics.mockCanAuth && Biometrics.mockAuthResult;
             }
         }
-        IHardwareHost host = HardwareHost.Current();
+        IHardwareHost? host = HardwareHost.Current();
         if (host != null) {
             return host.BiometricsAuthenticate(
                 title != null ? title : "",

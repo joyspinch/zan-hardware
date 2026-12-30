@@ -23,7 +23,7 @@ public class SystemTheme {
                 return SystemThemeMode.Unknown;
             }
         }
-        IHardwareHost host = HardwareHost.Current();
+        IHardwareHost? host = HardwareHost.Current();
         if (host != null) {
             return host.IsDarkMode() ? SystemThemeMode.Dark : SystemThemeMode.Light;
         }

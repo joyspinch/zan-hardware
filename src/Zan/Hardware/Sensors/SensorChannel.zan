@@ -30,7 +30,7 @@ internal class SensorChannel {
             if (this.hasMock) {
                 return new Vector3(this.mockX, this.mockY, this.mockZ);
             }
-            IHardwareHost host = HardwareHost.Current();
+            IHardwareHost? host = HardwareHost.Current();
             if (host != null && host.SensorGet(this.sensorId, this.scratch) == 0) {
                 return new Vector3(this.scratch[0], this.scratch[1], this.scratch[2]);
             }
@@ -45,7 +45,7 @@ internal class SensorChannel {
                 value = this.mockX;
                 return true;
             }
-            IHardwareHost host = HardwareHost.Current();
+            IHardwareHost? host = HardwareHost.Current();
             if (host != null && host.SensorGet(this.sensorId, this.scratch) == 0) {
                 value = this.scratch[0];
                 return true;
@@ -61,7 +61,7 @@ internal class SensorChannel {
             this.mockZ = z;
             this.hasMock = true;
         }
-        IHardwareHost host = HardwareHost.Current();
+        IHardwareHost? host = HardwareHost.Current();
         if (host != null) { host.SensorSet(this.sensorId, x, y, z); }
     }
 
@@ -77,7 +77,7 @@ internal class SensorChannel {
     internal bool IsSupported() {
         lock (this.gate) {
             if (this.hasMock) { return true; }
-            IHardwareHost host = HardwareHost.Current();
+            IHardwareHost? host = HardwareHost.Current();
             if (host != null) {
                 return host.SensorGet(this.sensorId, this.scratch) == 0;
             }
