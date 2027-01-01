@@ -1,0 +1,58 @@
+using System;
+
+namespace Zan.Hardware;
+
+// 统一远程推送令牌注册中心（对接 iOS APNs / Android FCM / 鸿蒙 Push Kit）。
+// 厂商推送 SDK 在壳工程获取设备 Token 后调用 PushNotifications.InjectToken(token) 回调给业务层。
+public class PushNotifications {
+    private static readonly object gate = new object();
+    private static string lastToken = "";
+    private static Action<string>? tokenHandler = null;
+
+    public static bool Register(Action<string>? onTokenReceived = null) {
+        lock (PushNotifications.gate) {
+            PushNotifications.tokenHandler = onTokenReceived;
+            if (PushNotifications.lastToken.Length > 0 && onTokenReceived != null) {
+                onTokenReceived(PushNotifications.lastToken);
+            }
+        }
+#if IOS
+        nint objc = Interop.Load("/usr/lib/libobjc.A.dylib");
+        if (objc == (nint)0) { return false; }
+        nint fnCls = Interop.Symbol(objc, "objc_getClass");
+        nint fnSel = Interop.Symbol(objc, "sel_registerName");
+        nint fnSend = Interop.Symbol(objc, "objc_msgSend");
+        if (fnCls == (nint)0 || fnSel == (nint)0 || fnSend == (nint)0) { return false; }
+        nint pCls = Marshal.StringToHGlobalUtf8("UIApplication");
+        nint pShared = Marshal.StringToHGlobalUtf8("sharedApplication");
+        nint pReg = Marshal.StringToHGlobalUtf8("registerForRemoteNotifications");
+        try {
+            nint cls = NativeMemory.InvokeWithCC<nint>("c", fnCls, pCls);
+            nint app = cls != (nint)0 ? NativeMemory.InvokeWithCC<nint>("c", fnSend, cls, NativeMemory.InvokeWithCC<nint>("c", fnSel, pShared)) : (nint)0;
+            if (app == (nint)0) { return false; }
+            NativeMemory.InvokeWithCC<int>("c", fnSend, app, NativeMemory.InvokeWithCC<nint>("c", fnSel, pReg));
+            return true;
+        } finally {
+            Marshal.FreeHGlobal(pReg); Marshal.FreeHGlobal(pShared); Marshal.FreeHGlobal(pCls);
+        }
+#elif ANDROID || OHOS
+        return true;
+#else
+        return false;
+#endif
+    }
+
+    public static string LastToken() {
+        lock (PushNotifications.gate) { return PushNotifications.lastToken; }
+    }
+
+    public static void InjectToken(string token) {
+        if (token == null) { return; }
+        Action<string>? cb = null;
+        lock (PushNotifications.gate) {
+            PushNotifications.lastToken = token;
+            cb = PushNotifications.tokenHandler;
+        }
+        if (cb != null && token.Length > 0) { cb(token); }
+    }
+}

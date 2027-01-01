@@ -1,0 +1,81 @@
+#if ANDROID || IOS || OHOS
+using Zan.Hardware.Native;
+#endif
+
+namespace Zan.Hardware;
+
+// 手电筒 / 闪光灯控制（Torch）：
+//   - Android: CameraManager.setTorchMode
+//   - iOS: AVFoundation AVCaptureDevice.torchMode
+//   - HarmonyOS: CameraKit 回调桥接
+public class Torch {
+    private static object gate = new object();
+    private static bool hasMock = false;
+    private static bool mockState = false;
+
+    public static bool IsAvailable() {
+        lock (Torch.gate) {
+            if (Torch.hasMock) { return true; }
+        }
+#if ANDROID
+        return AndroidHardwareHost.IsTorchAvailableNative();
+#elif IOS
+        return IosHardwareHost.IsTorchAvailableNative();
+#elif OHOS
+        return OhosHardwareHost.IsTorchAvailableNative();
+#else
+        return false;
+#endif
+    }
+
+    public static bool IsOn() {
+        lock (Torch.gate) {
+            if (Torch.hasMock) { return Torch.mockState; }
+        }
+#if ANDROID
+        return AndroidHardwareHost.IsTorchOnNative();
+#elif IOS
+        return IosHardwareHost.IsTorchOnNative();
+#elif OHOS
+        return OhosHardwareHost.IsTorchOnNative();
+#else
+        return false;
+#endif
+    }
+
+    public static bool SetEnabled(bool on) {
+        lock (Torch.gate) {
+            if (Torch.hasMock) {
+                Torch.mockState = on;
+                return true;
+            }
+        }
+#if ANDROID
+        return AndroidHardwareHost.SetTorchNative(on);
+#elif IOS
+        return IosHardwareHost.SetTorchNative(on);
+#elif OHOS
+        return OhosHardwareHost.SetTorchNative(on);
+#else
+        return false;
+#endif
+    }
+
+    public static bool TurnOn() { return Torch.SetEnabled(true); }
+    public static bool TurnOff() { return Torch.SetEnabled(false); }
+    public static bool Toggle() { return Torch.SetEnabled(!Torch.IsOn()); }
+
+    public static void EnableMock(bool initialState = false) {
+        lock (Torch.gate) {
+            Torch.hasMock = true;
+            Torch.mockState = initialState;
+        }
+    }
+
+    public static void Reset() {
+        lock (Torch.gate) {
+            Torch.hasMock = false;
+            Torch.mockState = false;
+        }
+    }
+}

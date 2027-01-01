@@ -1,0 +1,25 @@
+using Zan.Hardware.Sensors;
+
+namespace Zan.Hardware;
+
+// 距离/接近传感器（ProximitySensor）：检测听筒/屏幕上方物体距离（单位 cm）。
+public class ProximitySensor {
+    private static SensorChannel channel = new SensorChannel(5);
+
+    // 返回传感器测得的距离（厘米）；不支持时返回 -1.0f。
+    public static float DistanceCm() {
+        float val = 0.0f;
+        if (ProximitySensor.channel.TryReadScalar0(out val)) { return val; }
+        return -1.0f;
+    }
+
+    // 物体是否紧贴屏幕/听筒（距离小于等于阈值，默认 5 cm）。
+    public static bool IsNear(float thresholdCm = 5.0f) {
+        float d = ProximitySensor.DistanceCm();
+        return d >= 0.0f && d <= thresholdCm;
+    }
+
+    public static void Inject(float distanceCm) { ProximitySensor.channel.Inject(distanceCm, 0.0f, 0.0f); }
+    public static void Reset() { ProximitySensor.channel.Reset(); }
+    public static bool IsSupported() { return ProximitySensor.channel.IsSupported(); }
+}

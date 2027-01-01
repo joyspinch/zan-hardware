@@ -1,0 +1,49 @@
+using System.Collections.Generic;
+#if ANDROID || IOS || OHOS
+using Zan.Hardware.Native;
+#endif
+
+namespace Zan.Hardware;
+
+public class WifiNetworkInfo {
+    public string Ssid;
+    public string Bssid;
+    public int Rssi;
+
+    public WifiNetworkInfo(string ssid, string bssid, int rssi) {
+        this.Ssid = ssid != null ? ssid : "";
+        this.Bssid = bssid != null ? bssid : "";
+        this.Rssi = rssi;
+    }
+}
+
+// 跨平台 Wi-Fi 状态与周边热点扫描门面（移动端 IoT 配网/热点发现）。
+public class WifiScanner {
+    public static string CurrentSsid() {
+#if ANDROID || IOS || OHOS
+        return MobileExtrasBridge.GetWifiSsid();
+#else
+        return "";
+#endif
+    }
+
+    public static List<WifiNetworkInfo> Scan() {
+        List<WifiNetworkInfo> list = new List<WifiNetworkInfo>();
+#if ANDROID || IOS || OHOS
+        string rows = MobileExtrasBridge.ScanWifiRows();
+        if (rows.Length > 0) {
+            List<string> lines = rows.Split("\n");
+            for (int i = 0; i < lines.Count; i = i + 1) {
+                string line = lines[i].Trim();
+                if (line.Length == 0) { continue; }
+                List<string> cols = line.Split("\t");
+                if (cols.Count < 2) { continue; }
+                int rssi = 0;
+                if (cols.Count >= 3) { int.TryParse(cols[2], out rssi); }
+                list.Add(new WifiNetworkInfo(cols[0], cols[1], rssi));
+            }
+        }
+#endif
+        return list;
+    }
+}

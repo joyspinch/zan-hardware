@@ -1,0 +1,71 @@
+#if ANDROID || IOS || OHOS
+using Zan.Hardware.Native;
+#endif
+
+namespace Zan.Hardware;
+
+// 跨平台震动与线性马达触觉反馈（Haptics）：
+//   - Android: Vibrator / VibrationEffect (ZanHardware.vibrate)
+//   - iOS: UIImpactFeedbackGenerator / UINotificationFeedbackGenerator
+//   - HarmonyOS: @kit.SensorServiceKit vibrator
+//   - 桌面/无头环境: 诚实返回 false（支持 Inject 仿真）。
+public class Haptics {
+    private static object gate = new object();
+    private static bool hasMock = false;
+    private static int mockCount = 0;
+
+    public static bool IsSupported() {
+        lock (Haptics.gate) {
+            if (Haptics.hasMock) { return true; }
+        }
+#if ANDROID || IOS || OHOS
+        return true;
+#else
+        return false;
+#endif
+    }
+
+    public static bool Vibrate(int durationMs = 40, int amplitude = 0) {
+        int ms = durationMs < 1 ? 10 : (durationMs > 5000 ? 5000 : durationMs);
+        lock (Haptics.gate) {
+            if (Haptics.hasMock) {
+                Haptics.mockCount = Haptics.mockCount + 1;
+                return true;
+            }
+        }
+#if ANDROID
+        return AndroidHardwareHost.VibrateNative(ms, amplitude);
+#elif IOS
+        return IosHardwareHost.VibrateNative(ms, amplitude);
+#elif OHOS
+        return OhosHardwareHost.VibrateNative(ms, amplitude);
+#else
+        return false;
+#endif
+    }
+
+    public static bool LightImpact() { return Haptics.Vibrate(12, 80); }
+    public static bool MediumImpact() { return Haptics.Vibrate(25, 160); }
+    public static bool HeavyImpact() { return Haptics.Vibrate(45, 255); }
+    public static bool Success() { return Haptics.Vibrate(20, 140); }
+    public static bool Warning() { return Haptics.Vibrate(35, 190); }
+    public static bool Error() { return Haptics.Vibrate(60, 255); }
+
+    public static void EnableMock() {
+        lock (Haptics.gate) {
+            Haptics.hasMock = true;
+            Haptics.mockCount = 0;
+        }
+    }
+
+    public static int MockTriggerCount() {
+        lock (Haptics.gate) { return Haptics.mockCount; }
+    }
+
+    public static void Reset() {
+        lock (Haptics.gate) {
+            Haptics.hasMock = false;
+            Haptics.mockCount = 0;
+        }
+    }
+}

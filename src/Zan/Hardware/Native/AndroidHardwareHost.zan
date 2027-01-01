@@ -1,0 +1,628 @@
+#if ANDROID
+using System;
+using System.Collections.Generic;
+using Zan.Hardware;
+
+namespace Zan.Hardware.Native;
+
+// Android 原生硬件宿主实现：
+//   - 7 大物理传感器（加速度/陀螺仪/磁力计/气压/距离/环境光/计步）直连 Android NDK libandroid.so (ASensorManager)；
+//   - 震动、手电筒、电池、网络、屏幕亮度/常亮、定位、生物识别、拨号、分享桥接 dev.zan.app.ZanHardware。
+public class AndroidHardwareHost : IHardwareHost {
+    private static readonly object gate = new object();
+    private static bool jniBound = false;
+    private static nint jvm = (nint)0;
+    private static nint activity = (nint)0;
+    private static nint hwCls = (nint)0;
+    private static nint scratch = (nint)0;
+
+    private static nint mVibrate = (nint)0;
+    private static nint mTorchAvail = (nint)0;
+    private static nint mSetTorch = (nint)0;
+    private static nint mIsTorchOn = (nint)0;
+    private static nint mBattery = (nint)0;
+    private static nint mNetType = (nint)0;
+    private static nint mDarkMode = (nint)0;
+    private static nint mShareText = (nint)0;
+    private static nint mDialPhone = (nint)0;
+    private static nint mKeepAwake = (nint)0;
+    private static nint mIsKeepAwake = (nint)0;
+    private static nint mSetBright = (nint)0;
+    private static nint mGetBright = (nint)0;
+    private static nint mLastLoc = (nint)0;
+    private static nint mDevInfo = (nint)0;
+    private static nint mBioCan = (nint)0;
+    private static nint mBioType = (nint)0;
+    private static nint mBioAuth = (nint)0;
+
+    // NDK ASensorManager 状态
+    private static bool sensorInit = false;
+    private static nint sensorMgr = (nint)0;
+    private static nint sensorQueue = (nint)0;
+    private static nint fnGetDefaultSensor = (nint)0;
+    private static nint fnEnableSensor = (nint)0;
+    private static nint fnSetEventRate = (nint)0;
+    private static nint fnGetEvents = (nint)0;
+    private static bool[] sensorEnabled = new bool[8];
+    private static bool[] sensorHasData = new bool[8];
+    private static float[] sensorValues = new float[24];
+
+    private string pendingOpenUrl = "";
+    private bool statusVisible = true;
+    private int statusStyle = 0;
+    private int statusColor = 0;
+    private bool navVisible = true;
+
+    private static nint JniFn(nint env, int idx) {
+        nint vt = Marshal.ReadIntPtr(env, 0);
+        return Marshal.ReadIntPtr(vt, idx * 8);
+    }
+
+    private static void JniClearEx(nint env) {
+        if (NativeMemory.InvokeWithCC<nint>("c", AndroidHardwareHost.JniFn(env, 15), env) != (nint)0) {
+            NativeMemory.InvokeWithCC<int>("c", AndroidHardwareHost.JniFn(env, 17), env);
+        }
+    }
+
+    private static nint GetEnv() {
+        if (AndroidHardwareHost.jvm == (nint)0) { return (nint)0; }
+        if (AndroidHardwareHost.scratch == (nint)0) {
+            AndroidHardwareHost.scratch = NativeMemory.Alloc(128);
+        }
+        if (AndroidHardwareHost.scratch == (nint)0) { return (nint)0; }
+        nint vt = Marshal.ReadIntPtr(AndroidHardwareHost.jvm, 0);
+        nint fnGetEnv = Marshal.ReadIntPtr(vt, 48);
+        Marshal.WriteIntPtr(AndroidHardwareHost.scratch, 0, (nint)0);
+        int rc = NativeMemory.InvokeWithCC<int>("c", fnGetEnv, AndroidHardwareHost.jvm, AndroidHardwareHost.scratch, 65542);
+        if (rc == 0) { return Marshal.ReadIntPtr(AndroidHardwareHost.scratch, 0); }
+        if (rc == -2) {
+            nint fnAttach = Marshal.ReadIntPtr(vt, 32);
+            Marshal.WriteIntPtr(AndroidHardwareHost.scratch, 0, (nint)0);
+            if (NativeMemory.InvokeWithCC<int>("c", fnAttach, AndroidHardwareHost.jvm, AndroidHardwareHost.scratch, (nint)0) == 0) {
+                return Marshal.ReadIntPtr(AndroidHardwareHost.scratch, 0);
+            }
+        }
+        return (nint)0;
+    }
+
+    private static nint GetStaticMid(nint env, nint cls, string name, string sig) {
+        nint pN = Marshal.StringToHGlobalUtf8(name);
+        nint pS = Marshal.StringToHGlobalUtf8(sig);
+        nint mid = NativeMemory.InvokeWithCC<nint>("c", AndroidHardwareHost.JniFn(env, 113), env, cls, pN, pS);
+        Marshal.FreeHGlobal(pN); Marshal.FreeHGlobal(pS);
+        AndroidHardwareHost.JniClearEx(env);
+        return mid;
+    }
+
+    private static nint MakeJString(nint env, string s) {
+        nint p = Marshal.StringToHGlobalUtf8(s != null ? s : "");
+        if (p == (nint)0) { return (nint)0; }
+        try {
+            return NativeMemory.InvokeWithCC<nint>("c", AndroidHardwareHost.JniFn(env, 167), env, p);
+        } finally {
+            Marshal.FreeHGlobal(p);
+        }
+    }
+
+    private static string ReadJString(nint env, nint jstr) {
+        if (env == (nint)0 || jstr == (nint)0) { return ""; }
+        nint utf = NativeMemory.InvokeWithCC<nint>("c", AndroidHardwareHost.JniFn(env, 169), env, jstr, (nint)0);
+        if (utf == (nint)0) { return ""; }
+        try {
+            string? s = Marshal.PtrToStringUtf8(utf);
+            return s != null ? s : "";
+        } finally {
+            NativeMemory.InvokeWithCC<int>("c", AndroidHardwareHost.JniFn(env, 170), env, jstr, utf);
+        }
+    }
+
+    private static bool EnsureJniLoaded() {
+        lock (AndroidHardwareHost.gate) {
+            if (AndroidHardwareHost.jniBound) { return AndroidHardwareHost.hwCls != (nint)0; }
+            AndroidHardwareHost.jniBound = true;
+            nint selfLib = Interop.Load("libmain.so");
+            if (selfLib == (nint)0) { return false; }
+            nint fnCurApp = Interop.Symbol(selfLib, "zan_android_current_app");
+            if (fnCurApp == (nint)0) { return false; }
+            nint app = NativeMemory.InvokeWithCC<nint>("c", fnCurApp);
+            if (app == (nint)0) { return false; }
+            nint act = Marshal.ReadIntPtr(app, 24);
+            if (act == (nint)0) { return false; }
+            AndroidHardwareHost.jvm = Marshal.ReadIntPtr(act, 8);
+            AndroidHardwareHost.activity = Marshal.ReadIntPtr(act, 24);
+            if (AndroidHardwareHost.jvm == (nint)0 || AndroidHardwareHost.activity == (nint)0) { return false; }
+
+            nint env = AndroidHardwareHost.GetEnv();
+            if (env == (nint)0) { return false; }
+            if (NativeMemory.InvokeWithCC<int>("c", AndroidHardwareHost.JniFn(env, 19), env, 24) != 0) { return false; }
+            try {
+                nint actCls = NativeMemory.InvokeWithCC<nint>("c", AndroidHardwareHost.JniFn(env, 31), env, AndroidHardwareHost.activity);
+                if (actCls == (nint)0) { return false; }
+                nint pGetCl = Marshal.StringToHGlobalUtf8("getClassLoader");
+                nint pGetClSig = Marshal.StringToHGlobalUtf8("()Ljava/lang/ClassLoader;");
+                nint mGetCl = NativeMemory.InvokeWithCC<nint>("c", AndroidHardwareHost.JniFn(env, 33), env, actCls, pGetCl, pGetClSig);
+                Marshal.FreeHGlobal(pGetCl); Marshal.FreeHGlobal(pGetClSig);
+                AndroidHardwareHost.JniClearEx(env);
+                if (mGetCl == (nint)0) { return false; }
+
+                nint loader = NativeMemory.InvokeWithCC<nint>("c", AndroidHardwareHost.JniFn(env, 36), env, AndroidHardwareHost.activity, mGetCl, AndroidHardwareHost.scratch);
+                AndroidHardwareHost.JniClearEx(env);
+                if (loader == (nint)0) { return false; }
+
+                nint loaderCls = NativeMemory.InvokeWithCC<nint>("c", AndroidHardwareHost.JniFn(env, 31), env, loader);
+                nint pLoad = Marshal.StringToHGlobalUtf8("loadClass");
+                nint pLoadSig = Marshal.StringToHGlobalUtf8("(Ljava/lang/String;)Ljava/lang/Class;");
+                nint mLoad = NativeMemory.InvokeWithCC<nint>("c", AndroidHardwareHost.JniFn(env, 33), env, loaderCls, pLoad, pLoadSig);
+                Marshal.FreeHGlobal(pLoad); Marshal.FreeHGlobal(pLoadSig);
+                AndroidHardwareHost.JniClearEx(env);
+                if (mLoad == (nint)0) { return false; }
+
+                nint jClsName = AndroidHardwareHost.MakeJString(env, "dev.zan.app.ZanHardware");
+                if (jClsName == (nint)0) { return false; }
+                Marshal.WriteIntPtr(AndroidHardwareHost.scratch, 16, jClsName);
+                nint localCls = NativeMemory.InvokeWithCC<nint>("c", AndroidHardwareHost.JniFn(env, 36), env, loader, mLoad, AndroidHardwareHost.scratch + (nint)16);
+                AndroidHardwareHost.JniClearEx(env);
+                if (localCls == (nint)0) { return false; }
+
+                AndroidHardwareHost.mVibrate = AndroidHardwareHost.GetStaticMid(env, localCls, "vibrate", "(Landroid/app/Activity;II)Z");
+                AndroidHardwareHost.mTorchAvail = AndroidHardwareHost.GetStaticMid(env, localCls, "isTorchAvailable", "(Landroid/app/Activity;)Z");
+                AndroidHardwareHost.mSetTorch = AndroidHardwareHost.GetStaticMid(env, localCls, "setTorch", "(Landroid/app/Activity;Z)Z");
+                AndroidHardwareHost.mIsTorchOn = AndroidHardwareHost.GetStaticMid(env, localCls, "isTorchOn", "()Z");
+                AndroidHardwareHost.mBattery = AndroidHardwareHost.GetStaticMid(env, localCls, "getBatteryInfo", "(Landroid/app/Activity;)Ljava/lang/String;");
+                AndroidHardwareHost.mNetType = AndroidHardwareHost.GetStaticMid(env, localCls, "getNetworkType", "(Landroid/app/Activity;)I");
+                AndroidHardwareHost.mDarkMode = AndroidHardwareHost.GetStaticMid(env, localCls, "isDarkMode", "(Landroid/app/Activity;)Z");
+                AndroidHardwareHost.mShareText = AndroidHardwareHost.GetStaticMid(env, localCls, "shareText", "(Landroid/app/Activity;Ljava/lang/String;Ljava/lang/String;)Z");
+                AndroidHardwareHost.mDialPhone = AndroidHardwareHost.GetStaticMid(env, localCls, "dialPhone", "(Landroid/app/Activity;Ljava/lang/String;)Z");
+                AndroidHardwareHost.mKeepAwake = AndroidHardwareHost.GetStaticMid(env, localCls, "setKeepScreenOn", "(Landroid/app/Activity;Z)V");
+                AndroidHardwareHost.mIsKeepAwake = AndroidHardwareHost.GetStaticMid(env, localCls, "isKeepScreenOn", "()Z");
+                AndroidHardwareHost.mSetBright = AndroidHardwareHost.GetStaticMid(env, localCls, "setBrightness", "(Landroid/app/Activity;F)V");
+                AndroidHardwareHost.mGetBright = AndroidHardwareHost.GetStaticMid(env, localCls, "getBrightness", "()F");
+                AndroidHardwareHost.mLastLoc = AndroidHardwareHost.GetStaticMid(env, localCls, "getLastLocation", "(Landroid/app/Activity;)Ljava/lang/String;");
+                AndroidHardwareHost.mDevInfo = AndroidHardwareHost.GetStaticMid(env, localCls, "getDeviceInfo", "(I)Ljava/lang/String;");
+                AndroidHardwareHost.mBioCan = AndroidHardwareHost.GetStaticMid(env, localCls, "canAuthenticateBiometrics", "(Landroid/app/Activity;)Z");
+                AndroidHardwareHost.mBioType = AndroidHardwareHost.GetStaticMid(env, localCls, "getBiometricType", "(Landroid/app/Activity;)I");
+                AndroidHardwareHost.mBioAuth = AndroidHardwareHost.GetStaticMid(env, localCls, "authenticateBiometrics", "(Landroid/app/Activity;Ljava/lang/String;Ljava/lang/String;)Z");
+                AndroidHardwareHost.hwCls = NativeMemory.InvokeWithCC<nint>("c", AndroidHardwareHost.JniFn(env, 21), env, localCls);
+                return AndroidHardwareHost.hwCls != (nint)0;
+            } finally {
+                NativeMemory.InvokeWithCC<nint>("c", AndroidHardwareHost.JniFn(env, 20), env, (nint)0);
+            }
+        }
+    }
+
+    private static int MapNdkSensorType(int zanSensorId) {
+        if (zanSensorId == 1) { return 1; }   // ASENSOR_TYPE_ACCELEROMETER
+        if (zanSensorId == 2) { return 4; }   // ASENSOR_TYPE_GYROSCOPE
+        if (zanSensorId == 3) { return 2; }   // ASENSOR_TYPE_MAGNETIC_FIELD
+        if (zanSensorId == 4) { return 6; }   // ASENSOR_TYPE_PRESSURE
+        if (zanSensorId == 5) { return 8; }   // ASENSOR_TYPE_PROXIMITY
+        if (zanSensorId == 6) { return 5; }   // ASENSOR_TYPE_LIGHT
+        if (zanSensorId == 7) { return 19; }  // ASENSOR_TYPE_STEP_COUNTER
+        return 0;
+    }
+
+    private static int MapBackSensorId(int ndkType) {
+        if (ndkType == 1) { return 1; }
+        if (ndkType == 4) { return 2; }
+        if (ndkType == 2) { return 3; }
+        if (ndkType == 6) { return 4; }
+        if (ndkType == 8) { return 5; }
+        if (ndkType == 5) { return 6; }
+        if (ndkType == 19) { return 7; }
+        return 0;
+    }
+
+    private static bool EnsureSensorQueue() {
+        if (AndroidHardwareHost.sensorInit) { return AndroidHardwareHost.sensorQueue != (nint)0; }
+        AndroidHardwareHost.sensorInit = true;
+        nint lib = Interop.Load("libandroid.so");
+        if (lib == (nint)0) { return false; }
+        nint fnMgr = Interop.Symbol(lib, "ASensorManager_getInstance");
+        nint fnLooper = Interop.Symbol(lib, "ALooper_prepare");
+        nint fnCreateQ = Interop.Symbol(lib, "ASensorManager_createEventQueue");
+        AndroidHardwareHost.fnGetDefaultSensor = Interop.Symbol(lib, "ASensorManager_getDefaultSensor");
+        AndroidHardwareHost.fnEnableSensor = Interop.Symbol(lib, "ASensorEventQueue_enableSensor");
+        AndroidHardwareHost.fnSetEventRate = Interop.Symbol(lib, "ASensorEventQueue_setEventRate");
+        AndroidHardwareHost.fnGetEvents = Interop.Symbol(lib, "ASensorEventQueue_getEvents");
+        if (fnMgr == (nint)0 || fnLooper == (nint)0 || fnCreateQ == (nint)0
+            || AndroidHardwareHost.fnGetDefaultSensor == (nint)0
+            || AndroidHardwareHost.fnEnableSensor == (nint)0
+            || AndroidHardwareHost.fnGetEvents == (nint)0) {
+            return false;
+        }
+        AndroidHardwareHost.sensorMgr = NativeMemory.InvokeWithCC<nint>("c", fnMgr);
+        if (AndroidHardwareHost.sensorMgr == (nint)0) { return false; }
+        nint looper = NativeMemory.InvokeWithCC<nint>("c", fnLooper, 1);
+        if (looper == (nint)0) { return false; }
+        AndroidHardwareHost.sensorQueue = NativeMemory.InvokeWithCC<nint>(
+            "c", fnCreateQ, AndroidHardwareHost.sensorMgr, looper, 1, (nint)0, (nint)0);
+        return AndroidHardwareHost.sensorQueue != (nint)0;
+    }
+
+    public int SensorGet(int sensorType, float[] outVec) {
+        if (sensorType < 1 || sensorType > 7 || outVec == null || outVec.Length < 3) { return -1; }
+        lock (AndroidHardwareHost.gate) {
+            if (!AndroidHardwareHost.EnsureSensorQueue()) { return -1; }
+            if (!AndroidHardwareHost.sensorEnabled[sensorType]) {
+                int ndkType = AndroidHardwareHost.MapNdkSensorType(sensorType);
+                nint sensor = NativeMemory.InvokeWithCC<nint>("c", AndroidHardwareHost.fnGetDefaultSensor, AndroidHardwareHost.sensorMgr, ndkType);
+                if (sensor == (nint)0) { return -1; }
+                if (NativeMemory.InvokeWithCC<int>("c", AndroidHardwareHost.fnEnableSensor, AndroidHardwareHost.sensorQueue, sensor) < 0) {
+                    return -1;
+                }
+                if (AndroidHardwareHost.fnSetEventRate != (nint)0) {
+                    NativeMemory.InvokeWithCC<int>("c", AndroidHardwareHost.fnSetEventRate, AndroidHardwareHost.sensorQueue, sensor, 20000);
+                }
+                AndroidHardwareHost.sensorEnabled[sensorType] = true;
+            }
+            // Drain pending ASensorEvent structs (each 104 bytes: type@8, data.v[0..2]@24)
+            nint buf = NativeMemory.Alloc(104 * 16);
+            if (buf != (nint)0) {
+                try {
+                    int n = NativeMemory.InvokeWithCC<int>("c", AndroidHardwareHost.fnGetEvents, AndroidHardwareHost.sensorQueue, buf, 16);
+                    for (int i = 0; i < n; i = i + 1) {
+                        nint ev = buf + (nint)(i * 104);
+                        int ndkT = Marshal.ReadInt32(ev, 8);
+                        int zid = AndroidHardwareHost.MapBackSensorId(ndkT);
+                        if (zid >= 1 && zid <= 7) {
+                            Span<float> vals = new Span<float>(ev + (nint)24, 3);
+                            int baseIdx = zid * 3;
+                            AndroidHardwareHost.sensorValues[baseIdx] = vals[0];
+                            AndroidHardwareHost.sensorValues[baseIdx + 1] = vals[1];
+                            AndroidHardwareHost.sensorValues[baseIdx + 2] = vals[2];
+                            AndroidHardwareHost.sensorHasData[zid] = true;
+                        }
+                    }
+                } finally {
+                    NativeMemory.Free(buf);
+                }
+            }
+            int idx = sensorType * 3;
+            outVec[0] = AndroidHardwareHost.sensorValues[idx];
+            outVec[1] = AndroidHardwareHost.sensorValues[idx + 1];
+            outVec[2] = AndroidHardwareHost.sensorValues[idx + 2];
+            return 0;
+        }
+    }
+
+    public int SensorSet(int sensorType, float x, float y, float z) {
+        if (sensorType < 1 || sensorType > 7) { return -1; }
+        lock (AndroidHardwareHost.gate) {
+            int idx = sensorType * 3;
+            AndroidHardwareHost.sensorValues[idx] = x;
+            AndroidHardwareHost.sensorValues[idx + 1] = y;
+            AndroidHardwareHost.sensorValues[idx + 2] = z;
+            AndroidHardwareHost.sensorHasData[sensorType] = true;
+        }
+        return 0;
+    }
+
+    internal static bool VibrateNative(int durationMs, int amplitude) {
+        if (!AndroidHardwareHost.EnsureJniLoaded() || AndroidHardwareHost.mVibrate == (nint)0) { return false; }
+        nint env = AndroidHardwareHost.GetEnv();
+        if (env == (nint)0) { return false; }
+        if (NativeMemory.InvokeWithCC<int>("c", AndroidHardwareHost.JniFn(env, 19), env, 8) != 0) { return false; }
+        try {
+            Marshal.WriteIntPtr(AndroidHardwareHost.scratch, 32, AndroidHardwareHost.activity);
+            Marshal.WriteInt32(AndroidHardwareHost.scratch, 40, durationMs);
+            Marshal.WriteInt32(AndroidHardwareHost.scratch, 44, 0);
+            Marshal.WriteInt32(AndroidHardwareHost.scratch, 48, amplitude);
+            Marshal.WriteInt32(AndroidHardwareHost.scratch, 52, 0);
+            int rc = NativeMemory.InvokeWithCC<int>("c", AndroidHardwareHost.JniFn(env, 119), env, AndroidHardwareHost.hwCls, AndroidHardwareHost.mVibrate, AndroidHardwareHost.scratch + (nint)32);
+            AndroidHardwareHost.JniClearEx(env);
+            return rc != 0;
+        } finally {
+            NativeMemory.InvokeWithCC<nint>("c", AndroidHardwareHost.JniFn(env, 20), env, (nint)0);
+        }
+    }
+
+    internal static bool IsTorchAvailableNative() {
+        if (!AndroidHardwareHost.EnsureJniLoaded() || AndroidHardwareHost.mTorchAvail == (nint)0) { return false; }
+        nint env = AndroidHardwareHost.GetEnv();
+        if (env == (nint)0) { return false; }
+        if (NativeMemory.InvokeWithCC<int>("c", AndroidHardwareHost.JniFn(env, 19), env, 8) != 0) { return false; }
+        try {
+            Marshal.WriteIntPtr(AndroidHardwareHost.scratch, 32, AndroidHardwareHost.activity);
+            int rc = NativeMemory.InvokeWithCC<int>("c", AndroidHardwareHost.JniFn(env, 119), env, AndroidHardwareHost.hwCls, AndroidHardwareHost.mTorchAvail, AndroidHardwareHost.scratch + (nint)32);
+            AndroidHardwareHost.JniClearEx(env);
+            return rc != 0;
+        } finally {
+            NativeMemory.InvokeWithCC<nint>("c", AndroidHardwareHost.JniFn(env, 20), env, (nint)0);
+        }
+    }
+
+    internal static bool IsTorchOnNative() {
+        if (!AndroidHardwareHost.EnsureJniLoaded() || AndroidHardwareHost.mIsTorchOn == (nint)0) { return false; }
+        nint env = AndroidHardwareHost.GetEnv();
+        if (env == (nint)0) { return false; }
+        int rc = NativeMemory.InvokeWithCC<int>("c", AndroidHardwareHost.JniFn(env, 119), env, AndroidHardwareHost.hwCls, AndroidHardwareHost.mIsTorchOn, AndroidHardwareHost.scratch);
+        AndroidHardwareHost.JniClearEx(env);
+        return rc != 0;
+    }
+
+    internal static bool SetTorchNative(bool on) {
+        if (!AndroidHardwareHost.EnsureJniLoaded() || AndroidHardwareHost.mSetTorch == (nint)0) { return false; }
+        nint env = AndroidHardwareHost.GetEnv();
+        if (env == (nint)0) { return false; }
+        if (NativeMemory.InvokeWithCC<int>("c", AndroidHardwareHost.JniFn(env, 19), env, 8) != 0) { return false; }
+        try {
+            Marshal.WriteIntPtr(AndroidHardwareHost.scratch, 32, AndroidHardwareHost.activity);
+            Marshal.WriteInt32(AndroidHardwareHost.scratch, 40, on ? 1 : 0);
+            Marshal.WriteInt32(AndroidHardwareHost.scratch, 44, 0);
+            int rc = NativeMemory.InvokeWithCC<int>("c", AndroidHardwareHost.JniFn(env, 119), env, AndroidHardwareHost.hwCls, AndroidHardwareHost.mSetTorch, AndroidHardwareHost.scratch + (nint)32);
+            AndroidHardwareHost.JniClearEx(env);
+            return rc != 0;
+        } finally {
+            NativeMemory.InvokeWithCC<nint>("c", AndroidHardwareHost.JniFn(env, 20), env, (nint)0);
+        }
+    }
+
+    internal static bool DialPhoneNative(string phone) {
+        if (!AndroidHardwareHost.EnsureJniLoaded() || AndroidHardwareHost.mDialPhone == (nint)0) { return false; }
+        nint env = AndroidHardwareHost.GetEnv();
+        if (env == (nint)0) { return false; }
+        if (NativeMemory.InvokeWithCC<int>("c", AndroidHardwareHost.JniFn(env, 19), env, 8) != 0) { return false; }
+        try {
+            nint jPhone = AndroidHardwareHost.MakeJString(env, phone);
+            Marshal.WriteIntPtr(AndroidHardwareHost.scratch, 32, AndroidHardwareHost.activity);
+            Marshal.WriteIntPtr(AndroidHardwareHost.scratch, 40, jPhone);
+            int rc = NativeMemory.InvokeWithCC<int>("c", AndroidHardwareHost.JniFn(env, 119), env, AndroidHardwareHost.hwCls, AndroidHardwareHost.mDialPhone, AndroidHardwareHost.scratch + (nint)32);
+            AndroidHardwareHost.JniClearEx(env);
+            return rc != 0;
+        } finally {
+            NativeMemory.InvokeWithCC<nint>("c", AndroidHardwareHost.JniFn(env, 20), env, (nint)0);
+        }
+    }
+
+    internal static bool BatteryInfoNative(out int level, out bool charging, out bool lowPower) {
+        level = -1; charging = false; lowPower = false;
+        if (!AndroidHardwareHost.EnsureJniLoaded() || AndroidHardwareHost.mBattery == (nint)0) { return false; }
+        nint env = AndroidHardwareHost.GetEnv();
+        if (env == (nint)0) { return false; }
+        if (NativeMemory.InvokeWithCC<int>("c", AndroidHardwareHost.JniFn(env, 19), env, 8) != 0) { return false; }
+        string raw = "";
+        try {
+            Marshal.WriteIntPtr(AndroidHardwareHost.scratch, 32, AndroidHardwareHost.activity);
+            nint jstr = NativeMemory.InvokeWithCC<nint>("c", AndroidHardwareHost.JniFn(env, 116), env, AndroidHardwareHost.hwCls, AndroidHardwareHost.mBattery, AndroidHardwareHost.scratch + (nint)32);
+            AndroidHardwareHost.JniClearEx(env);
+            raw = AndroidHardwareHost.ReadJString(env, jstr);
+        } finally {
+            NativeMemory.InvokeWithCC<nint>("c", AndroidHardwareHost.JniFn(env, 20), env, (nint)0);
+        }
+        List<string> parts = raw.Split("\t");
+        if (parts.Count >= 3) {
+            int lv = -1;
+            if (int.TryParse(parts[0], out lv)) { level = lv; }
+            charging = parts[1] == "1";
+            lowPower = parts[2] == "1";
+            return true;
+        }
+        return false;
+    }
+
+    public int NotificationSend(string title, string body, string action, int badge, string sound) {
+        return -1;
+    }
+
+    public int NetworkType() {
+        if (!AndroidHardwareHost.EnsureJniLoaded() || AndroidHardwareHost.mNetType == (nint)0) { return -1; }
+        nint env = AndroidHardwareHost.GetEnv();
+        if (env == (nint)0) { return -1; }
+        if (NativeMemory.InvokeWithCC<int>("c", AndroidHardwareHost.JniFn(env, 19), env, 8) != 0) { return -1; }
+        try {
+            Marshal.WriteIntPtr(AndroidHardwareHost.scratch, 32, AndroidHardwareHost.activity);
+            int rc = NativeMemory.InvokeWithCC<int>("c", AndroidHardwareHost.JniFn(env, 131), env, AndroidHardwareHost.hwCls, AndroidHardwareHost.mNetType, AndroidHardwareHost.scratch + (nint)32);
+            AndroidHardwareHost.JniClearEx(env);
+            return rc;
+        } finally {
+            NativeMemory.InvokeWithCC<nint>("c", AndroidHardwareHost.JniFn(env, 20), env, (nint)0);
+        }
+    }
+
+    public bool IsDarkMode() {
+        if (!AndroidHardwareHost.EnsureJniLoaded() || AndroidHardwareHost.mDarkMode == (nint)0) { return false; }
+        nint env = AndroidHardwareHost.GetEnv();
+        if (env == (nint)0) { return false; }
+        if (NativeMemory.InvokeWithCC<int>("c", AndroidHardwareHost.JniFn(env, 19), env, 8) != 0) { return false; }
+        try {
+            Marshal.WriteIntPtr(AndroidHardwareHost.scratch, 32, AndroidHardwareHost.activity);
+            int rc = NativeMemory.InvokeWithCC<int>("c", AndroidHardwareHost.JniFn(env, 119), env, AndroidHardwareHost.hwCls, AndroidHardwareHost.mDarkMode, AndroidHardwareHost.scratch + (nint)32);
+            AndroidHardwareHost.JniClearEx(env);
+            return rc != 0;
+        } finally {
+            NativeMemory.InvokeWithCC<nint>("c", AndroidHardwareHost.JniFn(env, 20), env, (nint)0);
+        }
+    }
+
+    public int ShareText(string text, string title) {
+        if (!AndroidHardwareHost.EnsureJniLoaded() || AndroidHardwareHost.mShareText == (nint)0) { return -1; }
+        nint env = AndroidHardwareHost.GetEnv();
+        if (env == (nint)0) { return -1; }
+        if (NativeMemory.InvokeWithCC<int>("c", AndroidHardwareHost.JniFn(env, 19), env, 8) != 0) { return -1; }
+        try {
+            nint jText = AndroidHardwareHost.MakeJString(env, text);
+            nint jTitle = AndroidHardwareHost.MakeJString(env, title);
+            Marshal.WriteIntPtr(AndroidHardwareHost.scratch, 32, AndroidHardwareHost.activity);
+            Marshal.WriteIntPtr(AndroidHardwareHost.scratch, 40, jText);
+            Marshal.WriteIntPtr(AndroidHardwareHost.scratch, 48, jTitle);
+            int rc = NativeMemory.InvokeWithCC<int>("c", AndroidHardwareHost.JniFn(env, 119), env, AndroidHardwareHost.hwCls, AndroidHardwareHost.mShareText, AndroidHardwareHost.scratch + (nint)32);
+            AndroidHardwareHost.JniClearEx(env);
+            return rc != 0 ? 0 : -1;
+        } finally {
+            NativeMemory.InvokeWithCC<nint>("c", AndroidHardwareHost.JniFn(env, 20), env, (nint)0);
+        }
+    }
+
+    public string PickFile(string filter) { return ""; }
+    public int PermissionCheck(int permType) { return 0; }
+    public int PermissionRequest(int permType) { return 0; }
+
+    public void ScreenKeepAwake(bool enable) {
+        if (!AndroidHardwareHost.EnsureJniLoaded() || AndroidHardwareHost.mKeepAwake == (nint)0) { return; }
+        nint env = AndroidHardwareHost.GetEnv();
+        if (env == (nint)0) { return; }
+        if (NativeMemory.InvokeWithCC<int>("c", AndroidHardwareHost.JniFn(env, 19), env, 8) != 0) { return; }
+        try {
+            Marshal.WriteIntPtr(AndroidHardwareHost.scratch, 32, AndroidHardwareHost.activity);
+            Marshal.WriteInt32(AndroidHardwareHost.scratch, 40, enable ? 1 : 0);
+            Marshal.WriteInt32(AndroidHardwareHost.scratch, 44, 0);
+            NativeMemory.InvokeWithCC<int>("c", AndroidHardwareHost.JniFn(env, 143), env, AndroidHardwareHost.hwCls, AndroidHardwareHost.mKeepAwake, AndroidHardwareHost.scratch + (nint)32);
+            AndroidHardwareHost.JniClearEx(env);
+        } finally {
+            NativeMemory.InvokeWithCC<nint>("c", AndroidHardwareHost.JniFn(env, 20), env, (nint)0);
+        }
+    }
+
+    public bool ScreenIsKeepAwake() {
+        if (!AndroidHardwareHost.EnsureJniLoaded() || AndroidHardwareHost.mIsKeepAwake == (nint)0) { return false; }
+        nint env = AndroidHardwareHost.GetEnv();
+        if (env == (nint)0) { return false; }
+        int rc = NativeMemory.InvokeWithCC<int>("c", AndroidHardwareHost.JniFn(env, 119), env, AndroidHardwareHost.hwCls, AndroidHardwareHost.mIsKeepAwake, AndroidHardwareHost.scratch);
+        AndroidHardwareHost.JniClearEx(env);
+        return rc != 0;
+    }
+
+    public void ScreenSetBrightness(float brightness) {
+        if (!AndroidHardwareHost.EnsureJniLoaded() || AndroidHardwareHost.mSetBright == (nint)0) { return; }
+        nint env = AndroidHardwareHost.GetEnv();
+        if (env == (nint)0) { return; }
+        if (NativeMemory.InvokeWithCC<int>("c", AndroidHardwareHost.JniFn(env, 19), env, 8) != 0) { return; }
+        try {
+            Marshal.WriteIntPtr(AndroidHardwareHost.scratch, 32, AndroidHardwareHost.activity);
+            new Span<float>(AndroidHardwareHost.scratch + (nint)40, 1)[0] = brightness;
+            NativeMemory.InvokeWithCC<int>("c", AndroidHardwareHost.JniFn(env, 143), env, AndroidHardwareHost.hwCls, AndroidHardwareHost.mSetBright, AndroidHardwareHost.scratch + (nint)32);
+            AndroidHardwareHost.JniClearEx(env);
+        } finally {
+            NativeMemory.InvokeWithCC<nint>("c", AndroidHardwareHost.JniFn(env, 20), env, (nint)0);
+        }
+    }
+
+    public float ScreenGetBrightness() {
+        if (!AndroidHardwareHost.EnsureJniLoaded() || AndroidHardwareHost.mGetBright == (nint)0) { return -1.0f; }
+        nint env = AndroidHardwareHost.GetEnv();
+        if (env == (nint)0) { return -1.0f; }
+        float v = NativeMemory.InvokeWithCC<float>("c", AndroidHardwareHost.JniFn(env, 137), env, AndroidHardwareHost.hwCls, AndroidHardwareHost.mGetBright, AndroidHardwareHost.scratch);
+        AndroidHardwareHost.JniClearEx(env);
+        return v;
+    }
+
+    public int LocationGet(double[] outCoords, float[] outMetrics) {
+        if (outCoords == null || outCoords.Length < 3 || outMetrics == null || outMetrics.Length < 2) { return -1; }
+        if (!AndroidHardwareHost.EnsureJniLoaded() || AndroidHardwareHost.mLastLoc == (nint)0) { return -1; }
+        nint env = AndroidHardwareHost.GetEnv();
+        if (env == (nint)0) { return -1; }
+        if (NativeMemory.InvokeWithCC<int>("c", AndroidHardwareHost.JniFn(env, 19), env, 8) != 0) { return -1; }
+        string raw = "";
+        try {
+            Marshal.WriteIntPtr(AndroidHardwareHost.scratch, 32, AndroidHardwareHost.activity);
+            nint jstr = NativeMemory.InvokeWithCC<nint>("c", AndroidHardwareHost.JniFn(env, 116), env, AndroidHardwareHost.hwCls, AndroidHardwareHost.mLastLoc, AndroidHardwareHost.scratch + (nint)32);
+            AndroidHardwareHost.JniClearEx(env);
+            raw = AndroidHardwareHost.ReadJString(env, jstr);
+        } finally {
+            NativeMemory.InvokeWithCC<nint>("c", AndroidHardwareHost.JniFn(env, 20), env, (nint)0);
+        }
+        if (raw.Length == 0) { return -1; }
+        List<string> cols = raw.Split("\t");
+        if (cols.Count < 5) { return -1; }
+        double lat = 0.0; double lon = 0.0; double alt = 0.0;
+        double acc = 0.0; double spd = 0.0;
+        if (!double.TryParse(cols[0], out lat) || !double.TryParse(cols[1], out lon)) { return -1; }
+        double.TryParse(cols[2], out alt);
+        double.TryParse(cols[3], out acc);
+        double.TryParse(cols[4], out spd);
+        outCoords[0] = lat; outCoords[1] = lon; outCoords[2] = alt;
+        outMetrics[0] = (float)acc; outMetrics[1] = (float)spd;
+        return 0;
+    }
+
+    public string DeviceInfoGet(int infoKey) {
+        if (!AndroidHardwareHost.EnsureJniLoaded() || AndroidHardwareHost.mDevInfo == (nint)0) {
+            return infoKey == 3 ? "Android" : "";
+        }
+        nint env = AndroidHardwareHost.GetEnv();
+        if (env == (nint)0) { return infoKey == 3 ? "Android" : ""; }
+        if (NativeMemory.InvokeWithCC<int>("c", AndroidHardwareHost.JniFn(env, 19), env, 8) != 0) { return ""; }
+        try {
+            Marshal.WriteInt32(AndroidHardwareHost.scratch, 32, infoKey);
+            Marshal.WriteInt32(AndroidHardwareHost.scratch, 36, 0);
+            nint jstr = NativeMemory.InvokeWithCC<nint>("c", AndroidHardwareHost.JniFn(env, 116), env, AndroidHardwareHost.hwCls, AndroidHardwareHost.mDevInfo, AndroidHardwareHost.scratch + (nint)32);
+            AndroidHardwareHost.JniClearEx(env);
+            return AndroidHardwareHost.ReadJString(env, jstr);
+        } finally {
+            NativeMemory.InvokeWithCC<nint>("c", AndroidHardwareHost.JniFn(env, 20), env, (nint)0);
+        }
+    }
+
+    public bool DeviceIsFoldable() { return false; }
+
+    public bool BiometricsCanAuthenticate() {
+        if (!AndroidHardwareHost.EnsureJniLoaded() || AndroidHardwareHost.mBioCan == (nint)0) { return false; }
+        nint env = AndroidHardwareHost.GetEnv();
+        if (env == (nint)0) { return false; }
+        if (NativeMemory.InvokeWithCC<int>("c", AndroidHardwareHost.JniFn(env, 19), env, 8) != 0) { return false; }
+        try {
+            Marshal.WriteIntPtr(AndroidHardwareHost.scratch, 32, AndroidHardwareHost.activity);
+            int rc = NativeMemory.InvokeWithCC<int>("c", AndroidHardwareHost.JniFn(env, 119), env, AndroidHardwareHost.hwCls, AndroidHardwareHost.mBioCan, AndroidHardwareHost.scratch + (nint)32);
+            AndroidHardwareHost.JniClearEx(env);
+            return rc != 0;
+        } finally {
+            NativeMemory.InvokeWithCC<nint>("c", AndroidHardwareHost.JniFn(env, 20), env, (nint)0);
+        }
+    }
+
+    public int BiometricsType() {
+        if (!AndroidHardwareHost.EnsureJniLoaded() || AndroidHardwareHost.mBioType == (nint)0) { return 0; }
+        nint env = AndroidHardwareHost.GetEnv();
+        if (env == (nint)0) { return 0; }
+        if (NativeMemory.InvokeWithCC<int>("c", AndroidHardwareHost.JniFn(env, 19), env, 8) != 0) { return 0; }
+        try {
+            Marshal.WriteIntPtr(AndroidHardwareHost.scratch, 32, AndroidHardwareHost.activity);
+            int rc = NativeMemory.InvokeWithCC<int>("c", AndroidHardwareHost.JniFn(env, 131), env, AndroidHardwareHost.hwCls, AndroidHardwareHost.mBioType, AndroidHardwareHost.scratch + (nint)32);
+            AndroidHardwareHost.JniClearEx(env);
+            return rc;
+        } finally {
+            NativeMemory.InvokeWithCC<nint>("c", AndroidHardwareHost.JniFn(env, 20), env, (nint)0);
+        }
+    }
+
+    public bool BiometricsAuthenticate(string title, string subtitle) {
+        if (!AndroidHardwareHost.EnsureJniLoaded() || AndroidHardwareHost.mBioAuth == (nint)0) { return false; }
+        nint env = AndroidHardwareHost.GetEnv();
+        if (env == (nint)0) { return false; }
+        if (NativeMemory.InvokeWithCC<int>("c", AndroidHardwareHost.JniFn(env, 19), env, 8) != 0) { return false; }
+        try {
+            nint jT = AndroidHardwareHost.MakeJString(env, title);
+            nint jS = AndroidHardwareHost.MakeJString(env, subtitle);
+            Marshal.WriteIntPtr(AndroidHardwareHost.scratch, 32, AndroidHardwareHost.activity);
+            Marshal.WriteIntPtr(AndroidHardwareHost.scratch, 40, jT);
+            Marshal.WriteIntPtr(AndroidHardwareHost.scratch, 48, jS);
+            int rc = NativeMemory.InvokeWithCC<int>("c", AndroidHardwareHost.JniFn(env, 119), env, AndroidHardwareHost.hwCls, AndroidHardwareHost.mBioAuth, AndroidHardwareHost.scratch + (nint)32);
+            AndroidHardwareHost.JniClearEx(env);
+            return rc != 0;
+        } finally {
+            NativeMemory.InvokeWithCC<nint>("c", AndroidHardwareHost.JniFn(env, 20), env, (nint)0);
+        }
+    }
+
+    public void SystemBarSetStatus(bool visible, int style, int color) {
+        this.statusVisible = visible;
+        this.statusStyle = style;
+        this.statusColor = color;
+    }
+    public bool SystemBarIsStatusVisible() { return this.statusVisible; }
+    public int SystemBarStyle() { return this.statusStyle; }
+    public int SystemBarColor() { return this.statusColor; }
+    public void SystemBarSetNavVisible(bool visible) { this.navVisible = visible; }
+    public bool SystemBarIsNavVisible() { return this.navVisible; }
+
+    public string TakeOpenUrl() {
+        string u = this.pendingOpenUrl;
+        this.pendingOpenUrl = "";
+        return u;
+    }
+
+    public void InjectOpenUrl(string url) {
+        this.pendingOpenUrl = url != null ? url : "";
+    }
+}
+#endif

@@ -1,15 +1,22 @@
+#if ANDROID || IOS || OHOS
+using Zan.Hardware.Native;
+#endif
 
 namespace Zan.Hardware;
 
-// 进程级可选硬件宿主注册表（无宿主时为 null，退回无头 OS 探测或诚实未支持返回）。
+// 进程级可选硬件宿主注册表：
+//   - 移动端（Android/iOS/OHOS）未显式注册时自动惰性启用内置原生硬件宿主；
+//   - 桌面/服务端未注册时返回 null，退回无头 OS 探测或诚实未支持返回。
 public class HardwareHost {
     static IHardwareHost? currentHost;
+    static bool explicitCleared = false;
     static object hostLock = new object();
 
     // 注册上层宿主（如 GUI/移动端壳）。传 null 等同于 Clear()。
-    public static void Register(IHardwareHost host) {
+    public static void Register(IHardwareHost? host) {
         lock (HardwareHost.hostLock) {
             HardwareHost.currentHost = host;
+            HardwareHost.explicitCleared = (host == null);
         }
     }
 
@@ -17,12 +24,22 @@ public class HardwareHost {
     public static void Clear() {
         lock (HardwareHost.hostLock) {
             HardwareHost.currentHost = null;
+            HardwareHost.explicitCleared = true;
         }
     }
 
-    // 获取当前已注册宿主；未注册时返回 null。
+    // 获取当前已注册宿主；移动端首次访问自动挂载内置原生宿主。
     public static IHardwareHost? Current() {
         lock (HardwareHost.hostLock) {
+            if (HardwareHost.currentHost == null && !HardwareHost.explicitCleared) {
+#if ANDROID
+                HardwareHost.currentHost = new AndroidHardwareHost();
+#elif IOS
+                HardwareHost.currentHost = new IosHardwareHost();
+#elif OHOS
+                HardwareHost.currentHost = new OhosHardwareHost();
+#endif
+            }
             return HardwareHost.currentHost;
         }
     }

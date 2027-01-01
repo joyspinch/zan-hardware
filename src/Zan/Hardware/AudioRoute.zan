@@ -1,0 +1,43 @@
+#if ANDROID || IOS || OHOS
+using Zan.Hardware.Native;
+#endif
+
+namespace Zan.Hardware;
+
+// 移动端音频输出路由（听筒/扬声器切换）与系统媒体音量控制。
+public class AudioRoute {
+    public static bool SetSpeakerphone(bool on) {
+#if ANDROID || IOS || OHOS
+        return MobileExtrasBridge.SetSpeakerphone(on);
+#else
+        return false;
+#endif
+    }
+
+    public static bool IsSpeakerphoneOn() {
+#if ANDROID || IOS || OHOS
+        return MobileExtrasBridge.IsSpeakerphoneOn();
+#else
+        return false;
+#endif
+    }
+
+    // 设置媒体音量（0.0f ~ 1.0f）。
+    public static bool SetMediaVolume(float volume01) {
+        float v = volume01 < 0.0f ? 0.0f : (volume01 > 1.0f ? 1.0f : volume01);
+#if ANDROID || IOS || OHOS
+        return MobileExtrasBridge.SetMediaVolume(v);
+#else
+        return false;
+#endif
+    }
+
+    // 读取当前媒体音量（0.0f ~ 1.0f；不支持时返回 -1.0f）。
+    public static float GetMediaVolume() {
+#if ANDROID || IOS || OHOS
+        return MobileExtrasBridge.GetMediaVolume();
+#else
+        return -1.0f;
+#endif
+    }
+}

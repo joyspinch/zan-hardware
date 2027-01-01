@@ -1,0 +1,19 @@
+using Zan.Hardware.Sensors;
+
+namespace Zan.Hardware;
+
+// 环境光传感器（LightSensor）：测量当前环境照度（单位 lux）。
+public class LightSensor {
+    private static SensorChannel channel = new SensorChannel(6);
+
+    // 返回当前环境光照度（勒克斯 lux）；不支持时返回 -1.0f。
+    public static float IlluminanceLux() {
+        float val = 0.0f;
+        if (LightSensor.channel.TryReadScalar0(out val)) { return val; }
+        return -1.0f;
+    }
+
+    public static void Inject(float lux) { LightSensor.channel.Inject(lux, 0.0f, 0.0f); }
+    public static void Reset() { LightSensor.channel.Reset(); }
+    public static bool IsSupported() { return LightSensor.channel.IsSupported(); }
+}

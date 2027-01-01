@@ -1,0 +1,30 @@
+#if ANDROID || IOS || OHOS
+using Zan.Hardware.Native;
+#endif
+
+namespace Zan.Hardware;
+
+// 系统电话拨号器（PhoneDialer）：调起移动端原生拨号界面（无需直接 CALL_PHONE 危险权限）。
+public class PhoneDialer {
+    public static bool IsSupported() {
+#if ANDROID || IOS || OHOS
+        return true;
+#else
+        return false;
+#endif
+    }
+
+    public static bool Dial(string phoneNumber) {
+        if (phoneNumber == null || phoneNumber.Trim().Length == 0) { return false; }
+        string clean = phoneNumber.Trim();
+#if ANDROID
+        return AndroidHardwareHost.DialPhoneNative(clean);
+#elif IOS
+        return IosHardwareHost.DialPhoneNative(clean);
+#elif OHOS
+        return OhosHardwareHost.DialPhoneNative(clean);
+#else
+        return false;
+#endif
+    }
+}

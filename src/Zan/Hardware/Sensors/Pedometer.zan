@@ -1,0 +1,19 @@
+using Zan.Hardware.Sensors;
+
+namespace Zan.Hardware;
+
+// 计步器（Pedometer）：统计系统开机或会话以来的累计步数。
+public class Pedometer {
+    private static SensorChannel channel = new SensorChannel(7);
+
+    // 返回当前累计步数；不支持时返回 0。
+    public static long Steps() {
+        float val = 0.0f;
+        if (Pedometer.channel.TryReadScalar0(out val) && val > 0.0f) { return (long)val; }
+        return 0L;
+    }
+
+    public static void Inject(long steps) { Pedometer.channel.Inject((float)steps, 0.0f, 0.0f); }
+    public static void Reset() { Pedometer.channel.Reset(); }
+    public static bool IsSupported() { return Pedometer.channel.IsSupported(); }
+}

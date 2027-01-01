@@ -1,0 +1,368 @@
+#if IOS
+using System;
+using Zan.Hardware;
+
+namespace Zan.Hardware.Native;
+
+// iOS 原生硬件宿主实现（纯 ObjC 运行时，零外部包装库）：
+//   - CoreMotion (CMMotionManager) 传感器轮询 + UIDevice 接近传感器/电池/设备信息
+//   - UIKit (UIImpactFeedbackGenerator, UIScreen, UIApplication, tel:)
+//   - AVFoundation (AVCaptureDevice 手电筒)
+//   - LocalAuthentication (LAContext Face ID / Touch ID)
+public class IosHardwareHost : IHardwareHost {
+    private static readonly object gate = new object();
+    private static bool objcReady = false;
+    private static nint fnCls = (nint)0;
+    private static nint fnSel = (nint)0;
+    private static nint fnSend = (nint)0;
+    private static nint motionMgr = (nint)0;
+    private static bool motionStarted = false;
+    private static bool torchOn = false;
+    private static float[] cachedSensors = new float[24];
+
+    private string pendingOpenUrl = "";
+    private bool statusVisible = true;
+    private int statusStyle = 0;
+    private int statusColor = 0;
+    private bool navVisible = true;
+
+    private static bool EnsureObjc() {
+        if (IosHardwareHost.objcReady) { return IosHardwareHost.fnSend != (nint)0; }
+        IosHardwareHost.objcReady = true;
+        nint objc = Interop.Load("/usr/lib/libobjc.A.dylib");
+        if (objc == (nint)0) { return false; }
+        IosHardwareHost.fnCls = Interop.Symbol(objc, "objc_getClass");
+        IosHardwareHost.fnSel = Interop.Symbol(objc, "sel_registerName");
+        IosHardwareHost.fnSend = Interop.Symbol(objc, "objc_msgSend");
+        Interop.Load("/System/Library/Frameworks/Foundation.framework/Foundation");
+        Interop.Load("/System/Library/Frameworks/UIKit.framework/UIKit");
+        Interop.Load("/System/Library/Frameworks/AVFoundation.framework/AVFoundation");
+        Interop.Load("/System/Library/Frameworks/CoreMotion.framework/CoreMotion");
+        Interop.Load("/System/Library/Frameworks/LocalAuthentication.framework/LocalAuthentication");
+        return IosHardwareHost.fnCls != (nint)0 && IosHardwareHost.fnSel != (nint)0 && IosHardwareHost.fnSend != (nint)0;
+    }
+
+    private static nint Cls(string name) {
+        nint p = Marshal.StringToHGlobalUtf8(name);
+        if (p == (nint)0) { return (nint)0; }
+        try { return NativeMemory.InvokeWithCC<nint>("c", IosHardwareHost.fnCls, p); }
+        finally { Marshal.FreeHGlobal(p); }
+    }
+
+    private static nint Sel(string name) {
+        nint p = Marshal.StringToHGlobalUtf8(name);
+        if (p == (nint)0) { return (nint)0; }
+        try { return NativeMemory.InvokeWithCC<nint>("c", IosHardwareHost.fnSel, p); }
+        finally { Marshal.FreeHGlobal(p); }
+    }
+
+    private static nint MakeNsString(string s) {
+        nint cls = IosHardwareHost.Cls("NSString");
+        if (cls == (nint)0) { return (nint)0; }
+        nint p = Marshal.StringToHGlobalUtf8(s != null ? s : "");
+        if (p == (nint)0) { return (nint)0; }
+        try { return NativeMemory.InvokeWithCC<nint>("c", IosHardwareHost.fnSend, cls, IosHardwareHost.Sel("stringWithUTF8String:"), p); }
+        finally { Marshal.FreeHGlobal(p); }
+    }
+
+    private static string ReadNsString(nint ns) {
+        if (ns == (nint)0) { return ""; }
+        nint utf = NativeMemory.InvokeWithCC<nint>("c", IosHardwareHost.fnSend, ns, IosHardwareHost.Sel("UTF8String"));
+        if (utf == (nint)0) { return ""; }
+        string? s = Marshal.PtrToStringUtf8(utf);
+        return s != null ? s : "";
+    }
+
+    private static nint CurrentDevice() {
+        nint cls = IosHardwareHost.Cls("UIDevice");
+        if (cls == (nint)0) { return (nint)0; }
+        return NativeMemory.InvokeWithCC<nint>("c", IosHardwareHost.fnSend, cls, IosHardwareHost.Sel("currentDevice"));
+    }
+
+    private static nint SharedApp() {
+        nint cls = IosHardwareHost.Cls("UIApplication");
+        if (cls == (nint)0) { return (nint)0; }
+        return NativeMemory.InvokeWithCC<nint>("c", IosHardwareHost.fnSend, cls, IosHardwareHost.Sel("sharedApplication"));
+    }
+
+    private static nint MainScreen() {
+        nint cls = IosHardwareHost.Cls("UIScreen");
+        if (cls == (nint)0) { return (nint)0; }
+        return NativeMemory.InvokeWithCC<nint>("c", IosHardwareHost.fnSend, cls, IosHardwareHost.Sel("mainScreen"));
+    }
+
+    private static void EnsureMotionStarted() {
+        if (IosHardwareHost.motionStarted) { return; }
+        IosHardwareHost.motionStarted = true;
+        if (!IosHardwareHost.EnsureObjc()) { return; }
+        nint mmCls = IosHardwareHost.Cls("CMMotionManager");
+        if (mmCls == (nint)0) { return; }
+        nint alloc = NativeMemory.InvokeWithCC<nint>("c", IosHardwareHost.fnSend, mmCls, IosHardwareHost.Sel("alloc"));
+        if (alloc == (nint)0) { return; }
+        IosHardwareHost.motionMgr = NativeMemory.InvokeWithCC<nint>("c", IosHardwareHost.fnSend, alloc, IosHardwareHost.Sel("init"));
+        if (IosHardwareHost.motionMgr == (nint)0) { return; }
+        NativeMemory.InvokeWithCC<int>("c", IosHardwareHost.fnSend, IosHardwareHost.motionMgr, IosHardwareHost.Sel("startAccelerometerUpdates"));
+        NativeMemory.InvokeWithCC<int>("c", IosHardwareHost.fnSend, IosHardwareHost.motionMgr, IosHardwareHost.Sel("startGyroUpdates"));
+        NativeMemory.InvokeWithCC<int>("c", IosHardwareHost.fnSend, IosHardwareHost.motionMgr, IosHardwareHost.Sel("startMagnetometerUpdates"));
+    }
+
+    private struct Vec3Double {
+        public double X;
+        public double Y;
+        public double Z;
+    }
+
+    public int SensorGet(int sensorType, float[] outVec) {
+        if (sensorType < 1 || sensorType > 7 || outVec == null || outVec.Length < 3) { return -1; }
+        lock (IosHardwareHost.gate) {
+            if (!IosHardwareHost.EnsureObjc()) { return -1; }
+            if (sensorType == 5) {
+                nint dev = IosHardwareHost.CurrentDevice();
+                if (dev == (nint)0) { return -1; }
+                NativeMemory.InvokeWithCC<int>("c", IosHardwareHost.fnSend, dev, IosHardwareHost.Sel("setProximityMonitoringEnabled:"), 1);
+                int near = NativeMemory.InvokeWithCC<int>("c", IosHardwareHost.fnSend, dev, IosHardwareHost.Sel("proximityState"));
+                outVec[0] = near != 0 ? 0.0f : 10.0f;
+                outVec[1] = 0.0f;
+                outVec[2] = 0.0f;
+                return 0;
+            }
+            if (sensorType >= 1 && sensorType <= 3) {
+                IosHardwareHost.EnsureMotionStarted();
+                if (IosHardwareHost.motionMgr != (nint)0) {
+                    string dataSel = sensorType == 1 ? "accelerometerData" : (sensorType == 2 ? "gyroData" : "magnetometerData");
+                    string fieldSel = sensorType == 1 ? "acceleration" : (sensorType == 2 ? "rotationRate" : "magneticField");
+                    nint sample = NativeMemory.InvokeWithCC<nint>("c", IosHardwareHost.fnSend, IosHardwareHost.motionMgr, IosHardwareHost.Sel(dataSel));
+                    if (sample != (nint)0) {
+                        Vec3Double v = NativeMemory.InvokeWithCC<Vec3Double>("c", IosHardwareHost.fnSend, sample, IosHardwareHost.Sel(fieldSel));
+                        outVec[0] = (float)v.X;
+                        outVec[1] = (float)v.Y;
+                        outVec[2] = (float)v.Z;
+                        int idx = sensorType * 3;
+                        IosHardwareHost.cachedSensors[idx] = outVec[0];
+                        IosHardwareHost.cachedSensors[idx + 1] = outVec[1];
+                        IosHardwareHost.cachedSensors[idx + 2] = outVec[2];
+                        return 0;
+                    }
+                }
+            }
+            int b = sensorType * 3;
+            outVec[0] = IosHardwareHost.cachedSensors[b];
+            outVec[1] = IosHardwareHost.cachedSensors[b + 1];
+            outVec[2] = IosHardwareHost.cachedSensors[b + 2];
+            return 0;
+        }
+    }
+
+    public int SensorSet(int sensorType, float x, float y, float z) {
+        if (sensorType < 1 || sensorType > 7) { return -1; }
+        lock (IosHardwareHost.gate) {
+            int b = sensorType * 3;
+            IosHardwareHost.cachedSensors[b] = x;
+            IosHardwareHost.cachedSensors[b + 1] = y;
+            IosHardwareHost.cachedSensors[b + 2] = z;
+        }
+        return 0;
+    }
+
+    internal static bool VibrateNative(int durationMs, int amplitude) {
+        if (!IosHardwareHost.EnsureObjc()) { return false; }
+        nint cls = IosHardwareHost.Cls("UIImpactFeedbackGenerator");
+        if (cls != (nint)0) {
+            long style = amplitude <= 100 ? 0L : (amplitude <= 180 ? 1L : 2L);
+            nint alloc = NativeMemory.InvokeWithCC<nint>("c", IosHardwareHost.fnSend, cls, IosHardwareHost.Sel("alloc"));
+            if (alloc != (nint)0) {
+                nint gen = NativeMemory.InvokeWithCC<nint>("c", IosHardwareHost.fnSend, alloc, IosHardwareHost.Sel("initWithStyle:"), style);
+                if (gen != (nint)0) {
+                    NativeMemory.InvokeWithCC<int>("c", IosHardwareHost.fnSend, gen, IosHardwareHost.Sel("prepare"));
+                    NativeMemory.InvokeWithCC<int>("c", IosHardwareHost.fnSend, gen, IosHardwareHost.Sel("impactOccurred"));
+                    NativeMemory.InvokeWithCC<int>("c", IosHardwareHost.fnSend, gen, IosHardwareHost.Sel("release"));
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static nint DefaultVideoDevice() {
+        if (!IosHardwareHost.EnsureObjc()) { return (nint)0; }
+        nint devCls = IosHardwareHost.Cls("AVCaptureDevice");
+        nint mediaNs = IosHardwareHost.MakeNsString("vide");
+        if (devCls == (nint)0 || mediaNs == (nint)0) { return (nint)0; }
+        return NativeMemory.InvokeWithCC<nint>("c", IosHardwareHost.fnSend, devCls, IosHardwareHost.Sel("defaultDeviceWithMediaType:"), mediaNs);
+    }
+
+    internal static bool IsTorchAvailableNative() {
+        nint dev = IosHardwareHost.DefaultVideoDevice();
+        if (dev == (nint)0) { return false; }
+        return NativeMemory.InvokeWithCC<int>("c", IosHardwareHost.fnSend, dev, IosHardwareHost.Sel("hasTorch")) != 0;
+    }
+
+    internal static bool IsTorchOnNative() {
+        return IosHardwareHost.torchOn;
+    }
+
+    internal static bool SetTorchNative(bool on) {
+        nint dev = IosHardwareHost.DefaultVideoDevice();
+        if (dev == (nint)0) { return false; }
+        if (NativeMemory.InvokeWithCC<int>("c", IosHardwareHost.fnSend, dev, IosHardwareHost.Sel("hasTorch")) == 0) { return false; }
+        int locked = NativeMemory.InvokeWithCC<int>("c", IosHardwareHost.fnSend, dev, IosHardwareHost.Sel("lockForConfiguration:"), (nint)0);
+        if (locked == 0) { return false; }
+        NativeMemory.InvokeWithCC<int>("c", IosHardwareHost.fnSend, dev, IosHardwareHost.Sel("setTorchMode:"), on ? 1L : 0L);
+        NativeMemory.InvokeWithCC<int>("c", IosHardwareHost.fnSend, dev, IosHardwareHost.Sel("unlockForConfiguration"));
+        IosHardwareHost.torchOn = on;
+        return true;
+    }
+
+    internal static bool DialPhoneNative(string phone) {
+        if (!IosHardwareHost.EnsureObjc()) { return false; }
+        nint app = IosHardwareHost.SharedApp();
+        nint urlCls = IosHardwareHost.Cls("NSURL");
+        nint str = IosHardwareHost.MakeNsString("tel:" + phone);
+        if (app == (nint)0 || urlCls == (nint)0 || str == (nint)0) { return false; }
+        nint url = NativeMemory.InvokeWithCC<nint>("c", IosHardwareHost.fnSend, urlCls, IosHardwareHost.Sel("URLWithString:"), str);
+        if (url == (nint)0) { return false; }
+        NativeMemory.InvokeWithCC<int>("c", IosHardwareHost.fnSend, app, IosHardwareHost.Sel("openURL:options:completionHandler:"), url, (nint)0, (nint)0);
+        return true;
+    }
+
+    internal static bool BatteryInfoNative(out int level, out bool charging, out bool lowPower) {
+        level = -1; charging = false; lowPower = false;
+        if (!IosHardwareHost.EnsureObjc()) { return false; }
+        nint dev = IosHardwareHost.CurrentDevice();
+        if (dev == (nint)0) { return false; }
+        NativeMemory.InvokeWithCC<int>("c", IosHardwareHost.fnSend, dev, IosHardwareHost.Sel("setBatteryMonitoringEnabled:"), 1);
+        float lv = NativeMemory.InvokeWithCC<float>("c", IosHardwareHost.fnSend, dev, IosHardwareHost.Sel("batteryLevel"));
+        if (lv >= 0.0f) { level = (int)(lv * 100.0f + 0.5f); }
+        long st = NativeMemory.InvokeWithCC<long>("c", IosHardwareHost.fnSend, dev, IosHardwareHost.Sel("batteryState"));
+        charging = (st == 2L || st == 3L);
+        nint piCls = IosHardwareHost.Cls("NSProcessInfo");
+        if (piCls != (nint)0) {
+            nint pi = NativeMemory.InvokeWithCC<nint>("c", IosHardwareHost.fnSend, piCls, IosHardwareHost.Sel("processInfo"));
+            if (pi != (nint)0) {
+                lowPower = NativeMemory.InvokeWithCC<int>("c", IosHardwareHost.fnSend, pi, IosHardwareHost.Sel("isLowPowerModeEnabled")) != 0;
+            }
+        }
+        return true;
+    }
+
+    public int NotificationSend(string title, string body, string action, int badge, string sound) { return -1; }
+    public int NetworkType() { return -1; }
+
+    public bool IsDarkMode() {
+        if (!IosHardwareHost.EnsureObjc()) { return false; }
+        nint scr = IosHardwareHost.MainScreen();
+        if (scr == (nint)0) { return false; }
+        nint tc = NativeMemory.InvokeWithCC<nint>("c", IosHardwareHost.fnSend, scr, IosHardwareHost.Sel("traitCollection"));
+        if (tc == (nint)0) { return false; }
+        long style = NativeMemory.InvokeWithCC<long>("c", IosHardwareHost.fnSend, tc, IosHardwareHost.Sel("userInterfaceStyle"));
+        return style == 2L;
+    }
+
+    public int ShareText(string text, string title) { return -1; }
+    public string PickFile(string filter) { return ""; }
+    public int PermissionCheck(int permType) { return 0; }
+    public int PermissionRequest(int permType) { return 0; }
+
+    public void ScreenKeepAwake(bool enable) {
+        if (!IosHardwareHost.EnsureObjc()) { return; }
+        nint app = IosHardwareHost.SharedApp();
+        if (app != (nint)0) {
+            NativeMemory.InvokeWithCC<int>("c", IosHardwareHost.fnSend, app, IosHardwareHost.Sel("setIdleTimerDisabled:"), enable ? 1 : 0);
+        }
+    }
+
+    public bool ScreenIsKeepAwake() {
+        if (!IosHardwareHost.EnsureObjc()) { return false; }
+        nint app = IosHardwareHost.SharedApp();
+        if (app == (nint)0) { return false; }
+        return NativeMemory.InvokeWithCC<int>("c", IosHardwareHost.fnSend, app, IosHardwareHost.Sel("isIdleTimerDisabled")) != 0;
+    }
+
+    public void ScreenSetBrightness(float brightness) {
+        if (!IosHardwareHost.EnsureObjc() || brightness < 0.0f) { return; }
+        nint scr = IosHardwareHost.MainScreen();
+        if (scr != (nint)0) {
+            NativeMemory.InvokeWithCC<int>("c", IosHardwareHost.fnSend, scr, IosHardwareHost.Sel("setBrightness:"), (double)brightness);
+        }
+    }
+
+    public float ScreenGetBrightness() {
+        if (!IosHardwareHost.EnsureObjc()) { return -1.0f; }
+        nint scr = IosHardwareHost.MainScreen();
+        if (scr == (nint)0) { return -1.0f; }
+        double b = NativeMemory.InvokeWithCC<double>("c", IosHardwareHost.fnSend, scr, IosHardwareHost.Sel("brightness"));
+        return (float)b;
+    }
+
+    public int LocationGet(double[] outCoords, float[] outMetrics) { return -1; }
+
+    public string DeviceInfoGet(int infoKey) {
+        if (infoKey == 2) { return "Apple"; }
+        if (infoKey == 3) { return "iOS"; }
+        if (!IosHardwareHost.EnsureObjc()) { return ""; }
+        nint dev = IosHardwareHost.CurrentDevice();
+        if (dev == (nint)0) { return ""; }
+        if (infoKey == 1) {
+            return IosHardwareHost.ReadNsString(NativeMemory.InvokeWithCC<nint>("c", IosHardwareHost.fnSend, dev, IosHardwareHost.Sel("model")));
+        }
+        if (infoKey == 4) {
+            return IosHardwareHost.ReadNsString(NativeMemory.InvokeWithCC<nint>("c", IosHardwareHost.fnSend, dev, IosHardwareHost.Sel("systemVersion")));
+        }
+        return "";
+    }
+
+    public bool DeviceIsFoldable() { return false; }
+
+    public bool BiometricsCanAuthenticate() {
+        if (!IosHardwareHost.EnsureObjc()) { return false; }
+        nint cls = IosHardwareHost.Cls("LAContext");
+        if (cls == (nint)0) { return false; }
+        nint ctx = NativeMemory.InvokeWithCC<nint>("c", IosHardwareHost.fnSend,
+            NativeMemory.InvokeWithCC<nint>("c", IosHardwareHost.fnSend, cls, IosHardwareHost.Sel("alloc")),
+            IosHardwareHost.Sel("init"));
+        if (ctx == (nint)0) { return false; }
+        int ok = NativeMemory.InvokeWithCC<int>("c", IosHardwareHost.fnSend, ctx, IosHardwareHost.Sel("canEvaluatePolicy:error:"), 1L, (nint)0);
+        NativeMemory.InvokeWithCC<int>("c", IosHardwareHost.fnSend, ctx, IosHardwareHost.Sel("release"));
+        return ok != 0;
+    }
+
+    public int BiometricsType() {
+        if (!IosHardwareHost.EnsureObjc()) { return 0; }
+        nint cls = IosHardwareHost.Cls("LAContext");
+        if (cls == (nint)0) { return 0; }
+        nint ctx = NativeMemory.InvokeWithCC<nint>("c", IosHardwareHost.fnSend,
+            NativeMemory.InvokeWithCC<nint>("c", IosHardwareHost.fnSend, cls, IosHardwareHost.Sel("alloc")),
+            IosHardwareHost.Sel("init"));
+        if (ctx == (nint)0) { return 0; }
+        int ok = NativeMemory.InvokeWithCC<int>("c", IosHardwareHost.fnSend, ctx, IosHardwareHost.Sel("canEvaluatePolicy:error:"), 1L, (nint)0);
+        long bt = ok != 0 ? NativeMemory.InvokeWithCC<long>("c", IosHardwareHost.fnSend, ctx, IosHardwareHost.Sel("biometryType")) : 0L;
+        NativeMemory.InvokeWithCC<int>("c", IosHardwareHost.fnSend, ctx, IosHardwareHost.Sel("release"));
+        if (bt == 1L) { return 1; } // Touch ID -> Fingerprint
+        if (bt == 2L) { return 2; } // Face ID -> Face
+        return 0;
+    }
+
+    public bool BiometricsAuthenticate(string title, string subtitle) { return false; }
+
+    public void SystemBarSetStatus(bool visible, int style, int color) {
+        this.statusVisible = visible;
+        this.statusStyle = style;
+        this.statusColor = color;
+    }
+    public bool SystemBarIsStatusVisible() { return this.statusVisible; }
+    public int SystemBarStyle() { return this.statusStyle; }
+    public int SystemBarColor() { return this.statusColor; }
+    public void SystemBarSetNavVisible(bool visible) { this.navVisible = visible; }
+    public bool SystemBarIsNavVisible() { return this.navVisible; }
+
+    public string TakeOpenUrl() {
+        string u = this.pendingOpenUrl;
+        this.pendingOpenUrl = "";
+        return u;
+    }
+
+    public void InjectOpenUrl(string url) {
+        this.pendingOpenUrl = url != null ? url : "";
+    }
+}
+#endif

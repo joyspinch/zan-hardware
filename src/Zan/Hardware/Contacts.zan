@@ -1,0 +1,46 @@
+using System.Collections.Generic;
+#if ANDROID || IOS || OHOS
+using Zan.Hardware.Native;
+#endif
+
+namespace Zan.Hardware;
+
+public class ContactEntry {
+    public string Name;
+    public string Phone;
+
+    public ContactEntry(string name, string phone) {
+        this.Name = name != null ? name : "";
+        this.Phone = phone != null ? phone : "";
+    }
+}
+
+// 系统通讯录读取门面（需先申请 Contacts 权限）。
+public class Contacts {
+    public static bool IsSupported() {
+#if ANDROID || IOS || OHOS
+        return true;
+#else
+        return false;
+#endif
+    }
+
+    public static List<ContactEntry> List(int limit = 100) {
+        List<ContactEntry> list = new List<ContactEntry>();
+#if ANDROID || IOS || OHOS
+        string rows = MobileExtrasBridge.ListContactRows(limit);
+        if (rows.Length > 0) {
+            List<string> lines = rows.Split("\n");
+            for (int i = 0; i < lines.Count; i = i + 1) {
+                string line = lines[i].Trim();
+                if (line.Length == 0) { continue; }
+                List<string> cols = line.Split("\t");
+                if (cols.Count >= 2) {
+                    list.Add(new ContactEntry(cols[0], cols[1]));
+                }
+            }
+        }
+#endif
+        return list;
+    }
+}

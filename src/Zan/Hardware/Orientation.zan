@@ -1,0 +1,35 @@
+#if ANDROID || IOS || OHOS
+using Zan.Hardware.Native;
+#endif
+
+namespace Zan.Hardware;
+
+public enum ScreenOrientation {
+    Auto = 0,
+    Portrait = 1,
+    Landscape = 2
+}
+
+// 运行时屏幕方向控制（竖屏锁定 / 横屏锁定 / 跟随重力感应）。
+public class Orientation {
+    public static void Set(ScreenOrientation mode) {
+#if ANDROID || IOS || OHOS
+        MobileExtrasBridge.SetOrientation((int)mode);
+#endif
+    }
+
+    public static ScreenOrientation Current() {
+#if ANDROID || IOS || OHOS
+        int m = MobileExtrasBridge.GetOrientation();
+        if (m == 1) { return ScreenOrientation.Portrait; }
+        if (m == 2) { return ScreenOrientation.Landscape; }
+        return ScreenOrientation.Auto;
+#else
+        return ScreenOrientation.Auto;
+#endif
+    }
+
+    public static void LockPortrait() { Orientation.Set(ScreenOrientation.Portrait); }
+    public static void LockLandscape() { Orientation.Set(ScreenOrientation.Landscape); }
+    public static void Unlock() { Orientation.Set(ScreenOrientation.Auto); }
+}

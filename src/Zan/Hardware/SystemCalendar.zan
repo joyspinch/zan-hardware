@@ -1,0 +1,25 @@
+#if ANDROID || IOS || OHOS
+using Zan.Hardware.Native;
+#endif
+
+namespace Zan.Hardware;
+
+// 系统日历日程写入门面（Android CalendarContract / iOS EventKit / 鸿蒙日历）。
+public class SystemCalendar {
+    public static bool IsSupported() {
+#if ANDROID || IOS || OHOS
+        return true;
+#else
+        return false;
+#endif
+    }
+
+    public static bool AddEvent(string title, string notes, long startUnixMs, long endUnixMs) {
+        if (title == null || title.Trim().Length == 0) { return false; }
+#if ANDROID || IOS || OHOS
+        return MobileExtrasBridge.AddCalendarEvent(title, notes != null ? notes : "", startUnixMs, endUnixMs);
+#else
+        return false;
+#endif
+    }
+}

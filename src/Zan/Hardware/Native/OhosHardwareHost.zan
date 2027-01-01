@@ -1,0 +1,207 @@
+#if OHOS
+using System;
+using System.Collections.Generic;
+using Zan.Hardware;
+
+namespace Zan.Hardware.Native;
+
+// HarmonyOS 原生硬件宿主实现：
+// 由 HAP 壳工程 Index.ets 通过 NAPI 回调注册震动、电池、网络、设备信息、拨号、屏幕、定位与传感器采样。
+public class OhosHardwareHost : IHardwareHost {
+    private static readonly object gate = new object();
+    private static float[] sensorValues = new float[24];
+    private static bool[] sensorHasData = new bool[8];
+    private static bool keepAwake = false;
+    private static float brightness = -1.0f;
+    private static bool torchOn = false;
+
+    private static Func<int, int, bool>? onVibrate = null;
+    private static Func<string>? onBattery = null;
+    private static Func<int>? onNetworkType = null;
+    private static Func<int, string>? onDeviceInfo = null;
+    private static Func<string, bool>? onDial = null;
+    private static Action<bool>? onKeepAwake = null;
+    private static Action<float>? onBrightness = null;
+    private static Func<string>? onLocation = null;
+    private static Func<bool, bool>? onSetTorch = null;
+
+    private string pendingOpenUrl = "";
+    private bool statusVisible = true;
+    private int statusStyle = 0;
+    private int statusColor = 0;
+    private bool navVisible = true;
+
+    public static void RegisterHooks(
+        Func<int, int, bool>? vibrateCb,
+        Func<string>? batteryCb,
+        Func<int>? netCb,
+        Func<int, string>? devInfoCb,
+        Func<string, bool>? dialCb,
+        Action<bool>? keepAwakeCb,
+        Action<float>? brightnessCb,
+        Func<string>? locationCb,
+        Func<bool, bool>? torchCb = null) {
+        lock (OhosHardwareHost.gate) {
+            OhosHardwareHost.onVibrate = vibrateCb;
+            OhosHardwareHost.onBattery = batteryCb;
+            OhosHardwareHost.onNetworkType = netCb;
+            OhosHardwareHost.onDeviceInfo = devInfoCb;
+            OhosHardwareHost.onDial = dialCb;
+            OhosHardwareHost.onKeepAwake = keepAwakeCb;
+            OhosHardwareHost.onBrightness = brightnessCb;
+            OhosHardwareHost.onLocation = locationCb;
+            OhosHardwareHost.onSetTorch = torchCb;
+        }
+    }
+
+    public static void PushSensorSample(int sensorType, float x, float y, float z) {
+        if (sensorType < 1 || sensorType > 7) { return; }
+        lock (OhosHardwareHost.gate) {
+            int b = sensorType * 3;
+            OhosHardwareHost.sensorValues[b] = x;
+            OhosHardwareHost.sensorValues[b + 1] = y;
+            OhosHardwareHost.sensorValues[b + 2] = z;
+            OhosHardwareHost.sensorHasData[sensorType] = true;
+        }
+    }
+
+    public int SensorGet(int sensorType, float[] outVec) {
+        if (sensorType < 1 || sensorType > 7 || outVec == null || outVec.Length < 3) { return -1; }
+        lock (OhosHardwareHost.gate) {
+            if (!OhosHardwareHost.sensorHasData[sensorType]) { return -1; }
+            int b = sensorType * 3;
+            outVec[0] = OhosHardwareHost.sensorValues[b];
+            outVec[1] = OhosHardwareHost.sensorValues[b + 1];
+            outVec[2] = OhosHardwareHost.sensorValues[b + 2];
+            return 0;
+        }
+    }
+
+    public int SensorSet(int sensorType, float x, float y, float z) {
+        OhosHardwareHost.PushSensorSample(sensorType, x, y, z);
+        return 0;
+    }
+
+    internal static bool VibrateNative(int durationMs, int amplitude) {
+        Func<int, int, bool>? cb = OhosHardwareHost.onVibrate;
+        return cb != null && cb(durationMs, amplitude);
+    }
+
+    internal static bool IsTorchAvailableNative() {
+        return OhosHardwareHost.onSetTorch != null;
+    }
+
+    internal static bool IsTorchOnNative() {
+        return OhosHardwareHost.torchOn;
+    }
+
+    internal static bool SetTorchNative(bool on) {
+        Func<bool, bool>? cb = OhosHardwareHost.onSetTorch;
+        if (cb == null) { return false; }
+        bool ok = cb(on);
+        if (ok) { OhosHardwareHost.torchOn = on; }
+        return ok;
+    }
+
+    internal static bool DialPhoneNative(string phone) {
+        Func<string, bool>? cb = OhosHardwareHost.onDial;
+        return cb != null && cb(phone);
+    }
+
+    internal static bool BatteryInfoNative(out int level, out bool charging, out bool lowPower) {
+        level = -1; charging = false; lowPower = false;
+        Func<string>? cb = OhosHardwareHost.onBattery;
+        if (cb == null) { return false; }
+        string raw = cb();
+        List<string> parts = raw.Split("\t");
+        if (parts.Count >= 3) {
+            int lv = -1;
+            if (int.TryParse(parts[0], out lv)) { level = lv; }
+            charging = parts[1] == "1";
+            lowPower = parts[2] == "1";
+            return true;
+        }
+        return false;
+    }
+
+    public int NotificationSend(string title, string body, string action, int badge, string sound) { return -1; }
+
+    public int NetworkType() {
+        Func<int>? cb = OhosHardwareHost.onNetworkType;
+        return cb != null ? cb() : -1;
+    }
+
+    public bool IsDarkMode() { return false; }
+    public int ShareText(string text, string title) { return -1; }
+    public string PickFile(string filter) { return ""; }
+    public int PermissionCheck(int permType) { return 0; }
+    public int PermissionRequest(int permType) { return 0; }
+
+    public void ScreenKeepAwake(bool enable) {
+        OhosHardwareHost.keepAwake = enable;
+        Action<bool>? cb = OhosHardwareHost.onKeepAwake;
+        if (cb != null) { cb(enable); }
+    }
+
+    public bool ScreenIsKeepAwake() { return OhosHardwareHost.keepAwake; }
+
+    public void ScreenSetBrightness(float val) {
+        OhosHardwareHost.brightness = val;
+        Action<float>? cb = OhosHardwareHost.onBrightness;
+        if (cb != null) { cb(val); }
+    }
+
+    public float ScreenGetBrightness() { return OhosHardwareHost.brightness; }
+
+    public int LocationGet(double[] outCoords, float[] outMetrics) {
+        if (outCoords == null || outCoords.Length < 3 || outMetrics == null || outMetrics.Length < 2) { return -1; }
+        Func<string>? cb = OhosHardwareHost.onLocation;
+        if (cb == null) { return -1; }
+        string raw = cb();
+        if (raw.Length == 0) { return -1; }
+        List<string> cols = raw.Split("\t");
+        if (cols.Count < 5) { return -1; }
+        double lat = 0.0; double lon = 0.0; double alt = 0.0;
+        double acc = 0.0; double spd = 0.0;
+        if (!double.TryParse(cols[0], out lat) || !double.TryParse(cols[1], out lon)) { return -1; }
+        double.TryParse(cols[2], out alt);
+        double.TryParse(cols[3], out acc);
+        double.TryParse(cols[4], out spd);
+        outCoords[0] = lat; outCoords[1] = lon; outCoords[2] = alt;
+        outMetrics[0] = (float)acc; outMetrics[1] = (float)spd;
+        return 0;
+    }
+
+    public string DeviceInfoGet(int infoKey) {
+        Func<int, string>? cb = OhosHardwareHost.onDeviceInfo;
+        if (cb != null) { return cb(infoKey); }
+        return infoKey == 3 ? "HarmonyOS" : "";
+    }
+
+    public bool DeviceIsFoldable() { return false; }
+    public bool BiometricsCanAuthenticate() { return false; }
+    public int BiometricsType() { return 0; }
+    public bool BiometricsAuthenticate(string title, string subtitle) { return false; }
+
+    public void SystemBarSetStatus(bool visible, int style, int color) {
+        this.statusVisible = visible;
+        this.statusStyle = style;
+        this.statusColor = color;
+    }
+    public bool SystemBarIsStatusVisible() { return this.statusVisible; }
+    public int SystemBarStyle() { return this.statusStyle; }
+    public int SystemBarColor() { return this.statusColor; }
+    public void SystemBarSetNavVisible(bool visible) { this.navVisible = visible; }
+    public bool SystemBarIsNavVisible() { return this.navVisible; }
+
+    public string TakeOpenUrl() {
+        string u = this.pendingOpenUrl;
+        this.pendingOpenUrl = "";
+        return u;
+    }
+
+    public void InjectOpenUrl(string url) {
+        this.pendingOpenUrl = url != null ? url : "";
+    }
+}
+#endif

@@ -1,0 +1,443 @@
+#if ANDROID || IOS || OHOS
+using System;
+using System.Collections.Generic;
+
+namespace Zan.Hardware.Native;
+
+// 移动端扩展硬件与系统服务桥接（方向锁定、音频路由/音量、Wi-Fi、通讯录、日历、推送令牌）。
+internal class MobileExtrasBridge {
+#if ANDROID
+    private static readonly object gate = new object();
+    private static bool bound = false;
+    private static nint jvm = (nint)0;
+    private static nint activity = (nint)0;
+    private static nint cls = (nint)0;
+    private static nint scratch = (nint)0;
+
+    private static nint mSetOrient = (nint)0;
+    private static nint mGetOrient = (nint)0;
+    private static nint mSetSpk = (nint)0;
+    private static nint mIsSpk = (nint)0;
+    private static nint mSetVol = (nint)0;
+    private static nint mGetVol = (nint)0;
+    private static nint mWifiSsid = (nint)0;
+    private static nint mWifiScan = (nint)0;
+    private static nint mContacts = (nint)0;
+    private static nint mAddCal = (nint)0;
+
+    private static nint JniFn(nint env, int idx) {
+        nint vt = Marshal.ReadIntPtr(env, 0);
+        return Marshal.ReadIntPtr(vt, idx * 8);
+    }
+
+    private static void JniClearEx(nint env) {
+        if (NativeMemory.InvokeWithCC<nint>("c", MobileExtrasBridge.JniFn(env, 15), env) != (nint)0) {
+            NativeMemory.InvokeWithCC<int>("c", MobileExtrasBridge.JniFn(env, 17), env);
+        }
+    }
+
+    private static nint GetEnv() {
+        if (MobileExtrasBridge.jvm == (nint)0) { return (nint)0; }
+        if (MobileExtrasBridge.scratch == (nint)0) { MobileExtrasBridge.scratch = NativeMemory.Alloc(128); }
+        if (MobileExtrasBridge.scratch == (nint)0) { return (nint)0; }
+        nint vt = Marshal.ReadIntPtr(MobileExtrasBridge.jvm, 0);
+        nint fnGetEnv = Marshal.ReadIntPtr(vt, 48);
+        Marshal.WriteIntPtr(MobileExtrasBridge.scratch, 0, (nint)0);
+        int rc = NativeMemory.InvokeWithCC<int>("c", fnGetEnv, MobileExtrasBridge.jvm, MobileExtrasBridge.scratch, 65542);
+        if (rc == 0) { return Marshal.ReadIntPtr(MobileExtrasBridge.scratch, 0); }
+        if (rc == -2) {
+            nint fnAttach = Marshal.ReadIntPtr(vt, 32);
+            Marshal.WriteIntPtr(MobileExtrasBridge.scratch, 0, (nint)0);
+            if (NativeMemory.InvokeWithCC<int>("c", fnAttach, MobileExtrasBridge.jvm, MobileExtrasBridge.scratch, (nint)0) == 0) {
+                return Marshal.ReadIntPtr(MobileExtrasBridge.scratch, 0);
+            }
+        }
+        return (nint)0;
+    }
+
+    private static nint GetStaticMid(nint env, nint c, string name, string sig) {
+        nint pN = Marshal.StringToHGlobalUtf8(name);
+        nint pS = Marshal.StringToHGlobalUtf8(sig);
+        nint mid = NativeMemory.InvokeWithCC<nint>("c", MobileExtrasBridge.JniFn(env, 113), env, c, pN, pS);
+        Marshal.FreeHGlobal(pN); Marshal.FreeHGlobal(pS);
+        MobileExtrasBridge.JniClearEx(env);
+        return mid;
+    }
+
+    private static nint MakeJString(nint env, string s) {
+        nint p = Marshal.StringToHGlobalUtf8(s != null ? s : "");
+        if (p == (nint)0) { return (nint)0; }
+        try { return NativeMemory.InvokeWithCC<nint>("c", MobileExtrasBridge.JniFn(env, 167), env, p); }
+        finally { Marshal.FreeHGlobal(p); }
+    }
+
+    private static string ReadJString(nint env, nint jstr) {
+        if (env == (nint)0 || jstr == (nint)0) { return ""; }
+        nint utf = NativeMemory.InvokeWithCC<nint>("c", MobileExtrasBridge.JniFn(env, 169), env, jstr, (nint)0);
+        if (utf == (nint)0) { return ""; }
+        try {
+            string? s = Marshal.PtrToStringUtf8(utf);
+            return s != null ? s : "";
+        } finally {
+            NativeMemory.InvokeWithCC<int>("c", MobileExtrasBridge.JniFn(env, 170), env, jstr, utf);
+        }
+    }
+
+    private static bool EnsureLoaded() {
+        lock (MobileExtrasBridge.gate) {
+            if (MobileExtrasBridge.bound) { return MobileExtrasBridge.cls != (nint)0; }
+            MobileExtrasBridge.bound = true;
+            nint selfLib = Interop.Load("libmain.so");
+            if (selfLib == (nint)0) { return false; }
+            nint fnCurApp = Interop.Symbol(selfLib, "zan_android_current_app");
+            if (fnCurApp == (nint)0) { return false; }
+            nint app = NativeMemory.InvokeWithCC<nint>("c", fnCurApp);
+            if (app == (nint)0) { return false; }
+            nint act = Marshal.ReadIntPtr(app, 24);
+            if (act == (nint)0) { return false; }
+            MobileExtrasBridge.jvm = Marshal.ReadIntPtr(act, 8);
+            MobileExtrasBridge.activity = Marshal.ReadIntPtr(act, 24);
+            if (MobileExtrasBridge.jvm == (nint)0 || MobileExtrasBridge.activity == (nint)0) { return false; }
+            nint env = MobileExtrasBridge.GetEnv();
+            if (env == (nint)0) { return false; }
+            if (NativeMemory.InvokeWithCC<int>("c", MobileExtrasBridge.JniFn(env, 19), env, 24) != 0) { return false; }
+            try {
+                nint actCls = NativeMemory.InvokeWithCC<nint>("c", MobileExtrasBridge.JniFn(env, 31), env, MobileExtrasBridge.activity);
+                nint pGetCl = Marshal.StringToHGlobalUtf8("getClassLoader");
+                nint pGetClSig = Marshal.StringToHGlobalUtf8("()Ljava/lang/ClassLoader;");
+                nint mGetCl = NativeMemory.InvokeWithCC<nint>("c", MobileExtrasBridge.JniFn(env, 33), env, actCls, pGetCl, pGetClSig);
+                Marshal.FreeHGlobal(pGetCl); Marshal.FreeHGlobal(pGetClSig);
+                MobileExtrasBridge.JniClearEx(env);
+                if (mGetCl == (nint)0) { return false; }
+                nint loader = NativeMemory.InvokeWithCC<nint>("c", MobileExtrasBridge.JniFn(env, 36), env, MobileExtrasBridge.activity, mGetCl, MobileExtrasBridge.scratch);
+                MobileExtrasBridge.JniClearEx(env);
+                if (loader == (nint)0) { return false; }
+                nint loaderCls = NativeMemory.InvokeWithCC<nint>("c", MobileExtrasBridge.JniFn(env, 31), env, loader);
+                nint pLoad = Marshal.StringToHGlobalUtf8("loadClass");
+                nint pLoadSig = Marshal.StringToHGlobalUtf8("(Ljava/lang/String;)Ljava/lang/Class;");
+                nint mLoad = NativeMemory.InvokeWithCC<nint>("c", MobileExtrasBridge.JniFn(env, 33), env, loaderCls, pLoad, pLoadSig);
+                Marshal.FreeHGlobal(pLoad); Marshal.FreeHGlobal(pLoadSig);
+                MobileExtrasBridge.JniClearEx(env);
+                if (mLoad == (nint)0) { return false; }
+                nint jClsName = MobileExtrasBridge.MakeJString(env, "dev.zan.app.ZanMobileExtras");
+                if (jClsName == (nint)0) { return false; }
+                Marshal.WriteIntPtr(MobileExtrasBridge.scratch, 16, jClsName);
+                nint localCls = NativeMemory.InvokeWithCC<nint>("c", MobileExtrasBridge.JniFn(env, 36), env, loader, mLoad, MobileExtrasBridge.scratch + (nint)16);
+                MobileExtrasBridge.JniClearEx(env);
+                if (localCls == (nint)0) { return false; }
+
+                MobileExtrasBridge.mSetOrient = MobileExtrasBridge.GetStaticMid(env, localCls, "setOrientation", "(Landroid/app/Activity;I)V");
+                MobileExtrasBridge.mGetOrient = MobileExtrasBridge.GetStaticMid(env, localCls, "getOrientation", "(Landroid/app/Activity;)I");
+                MobileExtrasBridge.mSetSpk = MobileExtrasBridge.GetStaticMid(env, localCls, "setSpeakerphone", "(Landroid/app/Activity;Z)Z");
+                MobileExtrasBridge.mIsSpk = MobileExtrasBridge.GetStaticMid(env, localCls, "isSpeakerphoneOn", "(Landroid/app/Activity;)Z");
+                MobileExtrasBridge.mSetVol = MobileExtrasBridge.GetStaticMid(env, localCls, "setMediaVolume", "(Landroid/app/Activity;F)Z");
+                MobileExtrasBridge.mGetVol = MobileExtrasBridge.GetStaticMid(env, localCls, "getMediaVolume", "(Landroid/app/Activity;)F");
+                MobileExtrasBridge.mWifiSsid = MobileExtrasBridge.GetStaticMid(env, localCls, "getWifiSsid", "(Landroid/app/Activity;)Ljava/lang/String;");
+                MobileExtrasBridge.mWifiScan = MobileExtrasBridge.GetStaticMid(env, localCls, "scanWifi", "(Landroid/app/Activity;)Ljava/lang/String;");
+                MobileExtrasBridge.mContacts = MobileExtrasBridge.GetStaticMid(env, localCls, "listContacts", "(Landroid/app/Activity;I)Ljava/lang/String;");
+                MobileExtrasBridge.mAddCal = MobileExtrasBridge.GetStaticMid(env, localCls, "addCalendarEvent", "(Landroid/app/Activity;Ljava/lang/String;Ljava/lang/String;JJ)Z");
+                MobileExtrasBridge.cls = NativeMemory.InvokeWithCC<nint>("c", MobileExtrasBridge.JniFn(env, 21), env, localCls);
+                return MobileExtrasBridge.cls != (nint)0;
+            } finally {
+                NativeMemory.InvokeWithCC<nint>("c", MobileExtrasBridge.JniFn(env, 20), env, (nint)0);
+            }
+        }
+    }
+#elif OHOS
+    private static Action<int>? ohosSetOrientation = null;
+    private static Func<int>? ohosGetOrientation = null;
+    private static Func<string>? ohosWifiSsid = null;
+    private static Func<string>? ohosWifiScan = null;
+    private static Func<int, string>? ohosContacts = null;
+
+    public static void RegisterOhosExtras(
+        Action<int>? setOrientCb,
+        Func<int>? getOrientCb = null,
+        Func<string>? wifiSsidCb = null,
+        Func<string>? wifiScanCb = null,
+        Func<int, string>? contactsCb = null) {
+        MobileExtrasBridge.ohosSetOrientation = setOrientCb;
+        MobileExtrasBridge.ohosGetOrientation = getOrientCb;
+        MobileExtrasBridge.ohosWifiSsid = wifiSsidCb;
+        MobileExtrasBridge.ohosWifiScan = wifiScanCb;
+        MobileExtrasBridge.ohosContacts = contactsCb;
+    }
+#endif
+
+    internal static void SetOrientation(int mode) {
+#if ANDROID
+        if (!MobileExtrasBridge.EnsureLoaded() || MobileExtrasBridge.mSetOrient == (nint)0) { return; }
+        nint env = MobileExtrasBridge.GetEnv();
+        if (env == (nint)0) { return; }
+        if (NativeMemory.InvokeWithCC<int>("c", MobileExtrasBridge.JniFn(env, 19), env, 8) != 0) { return; }
+        try {
+            Marshal.WriteIntPtr(MobileExtrasBridge.scratch, 32, MobileExtrasBridge.activity);
+            Marshal.WriteInt32(MobileExtrasBridge.scratch, 40, mode);
+            Marshal.WriteInt32(MobileExtrasBridge.scratch, 44, 0);
+            NativeMemory.InvokeWithCC<int>("c", MobileExtrasBridge.JniFn(env, 143), env, MobileExtrasBridge.cls, MobileExtrasBridge.mSetOrient, MobileExtrasBridge.scratch + (nint)32);
+            MobileExtrasBridge.JniClearEx(env);
+        } finally {
+            NativeMemory.InvokeWithCC<nint>("c", MobileExtrasBridge.JniFn(env, 20), env, (nint)0);
+        }
+#elif OHOS
+        Action<int>? cb = MobileExtrasBridge.ohosSetOrientation;
+        if (cb != null) { cb(mode); }
+#endif
+    }
+
+    internal static int GetOrientation() {
+#if ANDROID
+        if (!MobileExtrasBridge.EnsureLoaded() || MobileExtrasBridge.mGetOrient == (nint)0) { return 0; }
+        nint env = MobileExtrasBridge.GetEnv();
+        if (env == (nint)0) { return 0; }
+        if (NativeMemory.InvokeWithCC<int>("c", MobileExtrasBridge.JniFn(env, 19), env, 8) != 0) { return 0; }
+        try {
+            Marshal.WriteIntPtr(MobileExtrasBridge.scratch, 32, MobileExtrasBridge.activity);
+            int rc = NativeMemory.InvokeWithCC<int>("c", MobileExtrasBridge.JniFn(env, 131), env, MobileExtrasBridge.cls, MobileExtrasBridge.mGetOrient, MobileExtrasBridge.scratch + (nint)32);
+            MobileExtrasBridge.JniClearEx(env);
+            return rc;
+        } finally {
+            NativeMemory.InvokeWithCC<nint>("c", MobileExtrasBridge.JniFn(env, 20), env, (nint)0);
+        }
+#elif IOS
+        nint objc = Interop.Load("/usr/lib/libobjc.A.dylib");
+        if (objc == (nint)0) { return 0; }
+        nint fnCls = Interop.Symbol(objc, "objc_getClass");
+        nint fnSel = Interop.Symbol(objc, "sel_registerName");
+        nint fnSend = Interop.Symbol(objc, "objc_msgSend");
+        if (fnCls == (nint)0 || fnSel == (nint)0 || fnSend == (nint)0) { return 0; }
+        nint pCls = Marshal.StringToHGlobalUtf8("UIDevice");
+        nint pCur = Marshal.StringToHGlobalUtf8("currentDevice");
+        nint pOri = Marshal.StringToHGlobalUtf8("orientation");
+        try {
+            nint devCls = NativeMemory.InvokeWithCC<nint>("c", fnCls, pCls);
+            nint dev = devCls != (nint)0 ? NativeMemory.InvokeWithCC<nint>("c", fnSend, devCls, NativeMemory.InvokeWithCC<nint>("c", fnSel, pCur)) : (nint)0;
+            if (dev == (nint)0) { return 0; }
+            long o = NativeMemory.InvokeWithCC<long>("c", fnSend, dev, NativeMemory.InvokeWithCC<nint>("c", fnSel, pOri));
+            if (o == 1L || o == 2L) { return 1; }
+            if (o == 3L || o == 4L) { return 2; }
+            return 0;
+        } finally {
+            Marshal.FreeHGlobal(pOri); Marshal.FreeHGlobal(pCur); Marshal.FreeHGlobal(pCls);
+        }
+#elif OHOS
+        Func<int>? cb = MobileExtrasBridge.ohosGetOrientation;
+        return cb != null ? cb() : 0;
+#else
+        return 0;
+#endif
+    }
+
+    internal static bool SetSpeakerphone(bool on) {
+#if ANDROID
+        if (!MobileExtrasBridge.EnsureLoaded() || MobileExtrasBridge.mSetSpk == (nint)0) { return false; }
+        nint env = MobileExtrasBridge.GetEnv();
+        if (env == (nint)0) { return false; }
+        if (NativeMemory.InvokeWithCC<int>("c", MobileExtrasBridge.JniFn(env, 19), env, 8) != 0) { return false; }
+        try {
+            Marshal.WriteIntPtr(MobileExtrasBridge.scratch, 32, MobileExtrasBridge.activity);
+            Marshal.WriteInt32(MobileExtrasBridge.scratch, 40, on ? 1 : 0);
+            Marshal.WriteInt32(MobileExtrasBridge.scratch, 44, 0);
+            int rc = NativeMemory.InvokeWithCC<int>("c", MobileExtrasBridge.JniFn(env, 119), env, MobileExtrasBridge.cls, MobileExtrasBridge.mSetSpk, MobileExtrasBridge.scratch + (nint)32);
+            MobileExtrasBridge.JniClearEx(env);
+            return rc != 0;
+        } finally {
+            NativeMemory.InvokeWithCC<nint>("c", MobileExtrasBridge.JniFn(env, 20), env, (nint)0);
+        }
+#elif IOS
+        nint objc = Interop.Load("/usr/lib/libobjc.A.dylib");
+        nint avf = Interop.Load("/System/Library/Frameworks/AVFoundation.framework/AVFoundation");
+        if (objc == (nint)0 || avf == (nint)0) { return false; }
+        nint fnCls = Interop.Symbol(objc, "objc_getClass");
+        nint fnSel = Interop.Symbol(objc, "sel_registerName");
+        nint fnSend = Interop.Symbol(objc, "objc_msgSend");
+        if (fnCls == (nint)0 || fnSel == (nint)0 || fnSend == (nint)0) { return false; }
+        nint pCls = Marshal.StringToHGlobalUtf8("AVAudioSession");
+        nint pShared = Marshal.StringToHGlobalUtf8("sharedInstance");
+        nint pOver = Marshal.StringToHGlobalUtf8("overrideOutputAudioPort:error:");
+        try {
+            nint sCls = NativeMemory.InvokeWithCC<nint>("c", fnCls, pCls);
+            nint sess = sCls != (nint)0 ? NativeMemory.InvokeWithCC<nint>("c", fnSend, sCls, NativeMemory.InvokeWithCC<nint>("c", fnSel, pShared)) : (nint)0;
+            if (sess == (nint)0) { return false; }
+            // AVAudioSessionPortOverrideSpeaker = 'spkr' = 0x73706B72, None = 0
+            long port = on ? 0x73706B72L : 0L;
+            return NativeMemory.InvokeWithCC<int>("c", fnSend, sess, NativeMemory.InvokeWithCC<nint>("c", fnSel, pOver), port, (nint)0) != 0;
+        } finally {
+            Marshal.FreeHGlobal(pOver); Marshal.FreeHGlobal(pShared); Marshal.FreeHGlobal(pCls);
+        }
+#else
+        return false;
+#endif
+    }
+
+    internal static bool IsSpeakerphoneOn() {
+#if ANDROID
+        if (!MobileExtrasBridge.EnsureLoaded() || MobileExtrasBridge.mIsSpk == (nint)0) { return false; }
+        nint env = MobileExtrasBridge.GetEnv();
+        if (env == (nint)0) { return false; }
+        if (NativeMemory.InvokeWithCC<int>("c", MobileExtrasBridge.JniFn(env, 19), env, 8) != 0) { return false; }
+        try {
+            Marshal.WriteIntPtr(MobileExtrasBridge.scratch, 32, MobileExtrasBridge.activity);
+            int rc = NativeMemory.InvokeWithCC<int>("c", MobileExtrasBridge.JniFn(env, 119), env, MobileExtrasBridge.cls, MobileExtrasBridge.mIsSpk, MobileExtrasBridge.scratch + (nint)32);
+            MobileExtrasBridge.JniClearEx(env);
+            return rc != 0;
+        } finally {
+            NativeMemory.InvokeWithCC<nint>("c", MobileExtrasBridge.JniFn(env, 20), env, (nint)0);
+        }
+#else
+        return false;
+#endif
+    }
+
+    internal static bool SetMediaVolume(float vol01) {
+#if ANDROID
+        if (!MobileExtrasBridge.EnsureLoaded() || MobileExtrasBridge.mSetVol == (nint)0) { return false; }
+        nint env = MobileExtrasBridge.GetEnv();
+        if (env == (nint)0) { return false; }
+        if (NativeMemory.InvokeWithCC<int>("c", MobileExtrasBridge.JniFn(env, 19), env, 8) != 0) { return false; }
+        try {
+            Marshal.WriteIntPtr(MobileExtrasBridge.scratch, 32, MobileExtrasBridge.activity);
+            new Span<float>(MobileExtrasBridge.scratch + (nint)40, 1)[0] = vol01;
+            int rc = NativeMemory.InvokeWithCC<int>("c", MobileExtrasBridge.JniFn(env, 119), env, MobileExtrasBridge.cls, MobileExtrasBridge.mSetVol, MobileExtrasBridge.scratch + (nint)32);
+            MobileExtrasBridge.JniClearEx(env);
+            return rc != 0;
+        } finally {
+            NativeMemory.InvokeWithCC<nint>("c", MobileExtrasBridge.JniFn(env, 20), env, (nint)0);
+        }
+#else
+        return false;
+#endif
+    }
+
+    internal static float GetMediaVolume() {
+#if ANDROID
+        if (!MobileExtrasBridge.EnsureLoaded() || MobileExtrasBridge.mGetVol == (nint)0) { return -1.0f; }
+        nint env = MobileExtrasBridge.GetEnv();
+        if (env == (nint)0) { return -1.0f; }
+        if (NativeMemory.InvokeWithCC<int>("c", MobileExtrasBridge.JniFn(env, 19), env, 8) != 0) { return -1.0f; }
+        try {
+            Marshal.WriteIntPtr(MobileExtrasBridge.scratch, 32, MobileExtrasBridge.activity);
+            float v = NativeMemory.InvokeWithCC<float>("c", MobileExtrasBridge.JniFn(env, 137), env, MobileExtrasBridge.cls, MobileExtrasBridge.mGetVol, MobileExtrasBridge.scratch + (nint)32);
+            MobileExtrasBridge.JniClearEx(env);
+            return v;
+        } finally {
+            NativeMemory.InvokeWithCC<nint>("c", MobileExtrasBridge.JniFn(env, 20), env, (nint)0);
+        }
+#elif IOS
+        nint objc = Interop.Load("/usr/lib/libobjc.A.dylib");
+        nint avf = Interop.Load("/System/Library/Frameworks/AVFoundation.framework/AVFoundation");
+        if (objc == (nint)0 || avf == (nint)0) { return -1.0f; }
+        nint fnCls = Interop.Symbol(objc, "objc_getClass");
+        nint fnSel = Interop.Symbol(objc, "sel_registerName");
+        nint fnSend = Interop.Symbol(objc, "objc_msgSend");
+        if (fnCls == (nint)0 || fnSel == (nint)0 || fnSend == (nint)0) { return -1.0f; }
+        nint pCls = Marshal.StringToHGlobalUtf8("AVAudioSession");
+        nint pShared = Marshal.StringToHGlobalUtf8("sharedInstance");
+        nint pVol = Marshal.StringToHGlobalUtf8("outputVolume");
+        try {
+            nint sCls = NativeMemory.InvokeWithCC<nint>("c", fnCls, pCls);
+            nint sess = sCls != (nint)0 ? NativeMemory.InvokeWithCC<nint>("c", fnSend, sCls, NativeMemory.InvokeWithCC<nint>("c", fnSel, pShared)) : (nint)0;
+            if (sess == (nint)0) { return -1.0f; }
+            return NativeMemory.InvokeWithCC<float>("c", fnSend, sess, NativeMemory.InvokeWithCC<nint>("c", fnSel, pVol));
+        } finally {
+            Marshal.FreeHGlobal(pVol); Marshal.FreeHGlobal(pShared); Marshal.FreeHGlobal(pCls);
+        }
+#else
+        return -1.0f;
+#endif
+    }
+
+    internal static string GetWifiSsid() {
+#if ANDROID
+        if (!MobileExtrasBridge.EnsureLoaded() || MobileExtrasBridge.mWifiSsid == (nint)0) { return ""; }
+        nint env = MobileExtrasBridge.GetEnv();
+        if (env == (nint)0) { return ""; }
+        if (NativeMemory.InvokeWithCC<int>("c", MobileExtrasBridge.JniFn(env, 19), env, 8) != 0) { return ""; }
+        try {
+            Marshal.WriteIntPtr(MobileExtrasBridge.scratch, 32, MobileExtrasBridge.activity);
+            nint jstr = NativeMemory.InvokeWithCC<nint>("c", MobileExtrasBridge.JniFn(env, 116), env, MobileExtrasBridge.cls, MobileExtrasBridge.mWifiSsid, MobileExtrasBridge.scratch + (nint)32);
+            MobileExtrasBridge.JniClearEx(env);
+            return MobileExtrasBridge.ReadJString(env, jstr);
+        } finally {
+            NativeMemory.InvokeWithCC<nint>("c", MobileExtrasBridge.JniFn(env, 20), env, (nint)0);
+        }
+#elif OHOS
+        Func<string>? cb = MobileExtrasBridge.ohosWifiSsid;
+        return cb != null ? cb() : "";
+#else
+        return "";
+#endif
+    }
+
+    internal static string ScanWifiRows() {
+#if ANDROID
+        if (!MobileExtrasBridge.EnsureLoaded() || MobileExtrasBridge.mWifiScan == (nint)0) { return ""; }
+        nint env = MobileExtrasBridge.GetEnv();
+        if (env == (nint)0) { return ""; }
+        if (NativeMemory.InvokeWithCC<int>("c", MobileExtrasBridge.JniFn(env, 19), env, 8) != 0) { return ""; }
+        try {
+            Marshal.WriteIntPtr(MobileExtrasBridge.scratch, 32, MobileExtrasBridge.activity);
+            nint jstr = NativeMemory.InvokeWithCC<nint>("c", MobileExtrasBridge.JniFn(env, 116), env, MobileExtrasBridge.cls, MobileExtrasBridge.mWifiScan, MobileExtrasBridge.scratch + (nint)32);
+            MobileExtrasBridge.JniClearEx(env);
+            return MobileExtrasBridge.ReadJString(env, jstr);
+        } finally {
+            NativeMemory.InvokeWithCC<nint>("c", MobileExtrasBridge.JniFn(env, 20), env, (nint)0);
+        }
+#elif OHOS
+        Func<string>? cb = MobileExtrasBridge.ohosWifiScan;
+        return cb != null ? cb() : "";
+#else
+        return "";
+#endif
+    }
+
+    internal static string ListContactRows(int limit) {
+#if ANDROID
+        if (!MobileExtrasBridge.EnsureLoaded() || MobileExtrasBridge.mContacts == (nint)0) { return ""; }
+        nint env = MobileExtrasBridge.GetEnv();
+        if (env == (nint)0) { return ""; }
+        if (NativeMemory.InvokeWithCC<int>("c", MobileExtrasBridge.JniFn(env, 19), env, 8) != 0) { return ""; }
+        try {
+            Marshal.WriteIntPtr(MobileExtrasBridge.scratch, 32, MobileExtrasBridge.activity);
+            Marshal.WriteInt32(MobileExtrasBridge.scratch, 40, limit);
+            Marshal.WriteInt32(MobileExtrasBridge.scratch, 44, 0);
+            nint jstr = NativeMemory.InvokeWithCC<nint>("c", MobileExtrasBridge.JniFn(env, 116), env, MobileExtrasBridge.cls, MobileExtrasBridge.mContacts, MobileExtrasBridge.scratch + (nint)32);
+            MobileExtrasBridge.JniClearEx(env);
+            return MobileExtrasBridge.ReadJString(env, jstr);
+        } finally {
+            NativeMemory.InvokeWithCC<nint>("c", MobileExtrasBridge.JniFn(env, 20), env, (nint)0);
+        }
+#elif OHOS
+        Func<int, string>? cb = MobileExtrasBridge.ohosContacts;
+        return cb != null ? cb(limit) : "";
+#else
+        return "";
+#endif
+    }
+
+    internal static bool AddCalendarEvent(string title, string notes, long startMs, long endMs) {
+#if ANDROID
+        if (!MobileExtrasBridge.EnsureLoaded() || MobileExtrasBridge.mAddCal == (nint)0) { return false; }
+        nint env = MobileExtrasBridge.GetEnv();
+        if (env == (nint)0) { return false; }
+        if (NativeMemory.InvokeWithCC<int>("c", MobileExtrasBridge.JniFn(env, 19), env, 8) != 0) { return false; }
+        try {
+            nint jTitle = MobileExtrasBridge.MakeJString(env, title);
+            nint jNotes = MobileExtrasBridge.MakeJString(env, notes);
+            Marshal.WriteIntPtr(MobileExtrasBridge.scratch, 32, MobileExtrasBridge.activity);
+            Marshal.WriteIntPtr(MobileExtrasBridge.scratch, 40, jTitle);
+            Marshal.WriteIntPtr(MobileExtrasBridge.scratch, 48, jNotes);
+            Marshal.WriteInt64(MobileExtrasBridge.scratch, 56, startMs);
+            Marshal.WriteInt64(MobileExtrasBridge.scratch, 64, endMs);
+            int rc = NativeMemory.InvokeWithCC<int>("c", MobileExtrasBridge.JniFn(env, 119), env, MobileExtrasBridge.cls, MobileExtrasBridge.mAddCal, MobileExtrasBridge.scratch + (nint)32);
+            MobileExtrasBridge.JniClearEx(env);
+            return rc != 0;
+        } finally {
+            NativeMemory.InvokeWithCC<nint>("c", MobileExtrasBridge.JniFn(env, 20), env, (nint)0);
+        }
+#else
+        return false;
+#endif
+    }
+}
+#endif

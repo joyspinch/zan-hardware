@@ -1,0 +1,28 @@
+using System;
+using Zan.Hardware.Sensors;
+
+namespace Zan.Hardware;
+
+// 气压计（Barometer）：测量当前环境大气压强（单位 hPa / mbar），并估算相对海拔（m）。
+public class Barometer {
+    private static SensorChannel channel = new SensorChannel(4);
+
+    // 获取当前气压（百帕 hPa；标准海平面气压约 1013.25 hPa）。
+    public static float PressureHpa() {
+        float val = 0.0f;
+        if (Barometer.channel.TryReadScalar0(out val)) { return val; }
+        return 0.0f;
+    }
+
+    // 基于国际标准大气压模型估算海拔高度（米）；气压无效时返回 0。
+    public static float AltitudeMeters(float seaLevelHpa = 1013.25f) {
+        float p = Barometer.PressureHpa();
+        if (p <= 0.0f || seaLevelHpa <= 0.0f) { return 0.0f; }
+        double ratio = (double)p / (double)seaLevelHpa;
+        return (float)(44330.0 * (1.0 - Math.Pow(ratio, 0.19029495)));
+    }
+
+    public static void Inject(float pressureHpa) { Barometer.channel.Inject(pressureHpa, 0.0f, 0.0f); }
+    public static void Reset() { Barometer.channel.Reset(); }
+    public static bool IsSupported() { return Barometer.channel.IsSupported(); }
+}
